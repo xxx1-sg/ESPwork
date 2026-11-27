@@ -111,6 +111,10 @@
             title="说话 → 识别 → 执行任务 → 播报回答。音频在浏览器采集，识别与合成跑在本机语音引擎">
       <i>◍</i><span>语音助手</span>
     </button>
+    <button id="btnState" class="tool" type="button"
+            title="第 10/11 周：定位/运动/网络/画面各来源独立状态与数据年龄；并据此组织可解释的回答与追问">
+      <i>▤</i><span>多源状态</span>
+    </button>
   </div>
   <div id="toolHint" class="tool-hint">就绪</div>
 </section>
@@ -446,6 +450,70 @@
       <div class="cam-empty">还没有推理记录。</div>
     </div>
   </div>
+</section>
+
+<!-- ══════════════════ 第 10/11 周：多源状态与交互上下文 ══════════════════
+     第 10 周：定位 / 运动 / 网络 / 画面 各来源**独立**记账，
+       区分「未尝试 / 失败 / 成功 / 陈旧」，并显示各自的数据年龄；
+       补传按原观测时间解释，GNSS 无解不写成设备故障，无证据不补造位置。
+     第 11 周：把证据组织成三层（原始观测 → 派生状态 → 交互决策），
+       给出「已知事实 + 待确认信息」与追问；遮挡≠危险，陈旧坐标≠当前位置，模型推断≠观测。 -->
+<section id="statePanel" class="card drawer hidden">
+  <div class="drawer-head">
+    <h2>多源状态与交互上下文<span class="h2-note">第10周：观测 ≠ 当前状态；第11周：按证据回答，缺证据就问</span></h2>
+    <div class="drawer-acts">
+      <button id="stateRefresh" class="mini" type="button"
+              title="GET /api/v1/sources/state：各来源独立状态 + 数据年龄（当前/陈旧/失败/未尝试）">刷新状态</button>
+      <button id="stateRebuild" class="mini" type="button"
+              title="GET /api/v1/context：重建上下文（原始观测→派生状态→交互决策 三层对照）">重建上下文</button>
+      <button id="closeState" class="mini" type="button">收起</button>
+    </div>
+  </div>
+
+  <div class="state-bar">
+    <span id="stateDeviceChip" class="chip">—</span>
+    <span id="stateSummary" class="state-summary">—</span>
+  </div>
+
+  <div class="state-inject">
+    <span class="state-inject-label">无硬件时的「明确来源回放」（counts_as_live=0，只作时序教学）：</span>
+    <button id="stateInjectNormal" class="mini" type="button">注入：各源正常</button>
+    <button id="stateInjectNoFix" class="mini" type="button">注入：旧定位 + 本次无解 + 网络在线</button>
+    <button id="stateInjectOccluded" class="mini" type="button">注入：画面遮挡</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>各来源独立状态<span class="h2-note">未尝试 / 失败 / 成功 / 陈旧分开；数据年龄 = 距原观测时间</span></h3>
+  </div>
+  <div id="stateSources" class="state-sources">
+    <div class="cam-empty">还没有来源观测。点上方「注入」或用设备上报。</div>
+  </div>
+
+  <div class="state-ask">
+    <input id="stateQInput" class="mini state-input" type="text"
+           placeholder="问一句：现在在哪 / 在移动吗 / 在线吗 / 危险吗？（留空 = 总体状态）" />
+    <button id="stateAskBtn" class="mini mini-primary" type="button">按证据回答</button>
+  </div>
+  <div id="stateReply" class="state-reply">—</div>
+  <div id="stateFollow" class="state-follow hidden"></div>
+
+  <div class="state-cols">
+    <div class="state-col">
+      <div class="state-col-title">已知事实<span class="h2-note">每条带证据来源 / 更新时间 / 规则版本</span></div>
+      <div id="stateKnown" class="state-list">—</div>
+    </div>
+    <div class="state-col">
+      <div class="state-col-title">待确认 + 追问<span class="h2-note">无法确认就留在待确认，不硬编结论</span></div>
+      <div id="statePending" class="state-list">—</div>
+    </div>
+  </div>
+  <div class="state-col-title">冲突 / 缺失</div>
+  <div id="stateConflicts" class="state-list">—</div>
+
+  <details class="state-layers">
+    <summary>三层数据对照（原始观测 → 派生状态 → 交互决策）</summary>
+    <div id="stateLayers" class="state-layers-body">—</div>
+  </details>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

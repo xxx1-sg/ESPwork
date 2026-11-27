@@ -2110,6 +2110,322 @@
   };
 
   // ==========================================================================
+  // ⑨ 多源状态与交互上下文（第 10/11 周）
+  //
+  // 第 10 周要回答：定位/运动/网络信息不是同时到达，页面怎么避免"把旧数据当成当前状态"？
+  //   S-F1 每个来源**独立**显示状态（未尝试/失败/成功/陈旧）与**数据年龄**；
+  //   S-F2 失败/陈旧**绝不显示成当前值**；陈旧坐标明确标注"不代表当前位置"；
+  //   S-F3 GNSS no_fix 显示为"本次无有效解（≠设备故障）"，不写成设备故障。
+  //
+  // 第 11 周要回答：系统知道"最近位置"和"是否移动"后，应该回答什么、还应问什么？
+  //   S-F4 回答只来自后端证据字段（known/pending/reply），前端不自己编结论；
+  //   S-F5 遮挡/模型推断**不得**被说成"危险"；陈旧坐标**不得**说成当前位置；
+  //   S-F6 "待确认"与"冲突"原样展示，并提供追问，无法确认就保持待确认。
+  // ==========================================================================
+  const ST = {
+    defs:    "/api/v1/sources/defs",
+    state:   "/api/v1/sources/state",
+    obs:     "/api/v1/sources/observations",
+    replay:  "/api/v1/sources/replay",
+    context: "/api/v1/context",
+    build:   "/api/v1/context/build",
+    answer:  "/api/v1/context/answer",
+    rules:   "/api/v1/context/rules",
+  };
+  const stState = { device: null, state: null, ctx: null };
+
+  function stAge(ms) {
+    if (ms === null || ms === undefined) return "—";
+    const s = Number(ms) / 1000;
+    if (s < 60) return s.toFixed(1) + " 秒前";
+    if (s < 3600) return (s / 60).toFixed(1) + " 分钟前";
+    return (s / 3600).toFixed(1) + " 小时前";
+  }
+
+  const ST_STATUS = {
+    not_attempted: ["未尝试", "s-idle"],
+    success: ["当前有效", "s-ok"],
+    failed: ["本次失败", "s-bad"],
+    stale: ["陈旧", "s-warn"],
+  };
+
+  function stValueText(f) {
+    const v = f && f.value;
+    if (v === null || v === undefined) return f && f.status === "unknown" ? "（未知）" : "—";
+    if (f.key === "location" && typeof v.lat === "number") {
+      return `lat=${Number(v.lat).toFixed(6)}, lon=${Number(v.lon).toFixed(6)}`
+        + (v.not_current ? "（历史参考）" : "");
+    }
+    if (f.key === "moving") return v.moving ? "在移动" : "基本静止";
+    if (f.key === "online") return v.online ? "在线" : "离线";
+    if (f.key === "usability") return String(v.usability || "—");
+    if (f.key === "location_attempt") return String(v.outcome || "failed") + " / " + String(v.event || "");
+    try { return JSON.stringify(v); } catch (e) { return String(v); }
+  }
+
+  function stEvidenceLine(ev) {
+    if (!ev) return "—";
+    const kind = ev.evidence_kind === "model_inference" ? "模型推断" : "观测";
+    return `${kind} · 来源 ${ev.source || "—"} · ${ev.rule_id || "—"}@${ev.rule_version || "—"}`
+      + ` · 观测于 ${ev.observed_at_utc || "未提供"} · ${stAge(ev.data_age_ms)}`;
+  }
+
+  function stChip(text, cls) {
+    return `<span class="snap-chip ${cls || "s-idle"}">${esc(text)}</span>`;
+  }
+
+  function stRenderSources(state) {
+    const box = $("stateSources");
+    if (!box) return;
+    const order = (state && state.order) || [];
+    if (!order.length) {
+      box.innerHTML = '<div class="cam-empty">没有来源数据。</div>';
+      return;
+    }
+    box.innerHTML = order.map((src) => {
+      const s = state.sources[src] || {};
+      const meta = ST_STATUS[s.status] || ["?", "s-idle"];
+      const ageTxt = s.status === "not_attempted" ? "无观测" : `数据年龄 ${stAge(s.data_age_ms)}`;
+      const prov = (s.latest_attempt && s.latest_attempt.source_kind) || "—";
+      const bfs = (s.backfilled_count || 0) + (s.out_of_order_count || 0);
+      return `<div class="state-src">
+        <div class="state-src-head">
+          <span class="state-src-label">${esc(s.label || src)}</span>
+          ${stChip(meta[0], meta[1])}
+        </div>
+        <div class="state-src-meta">${esc(ageTxt)} · 有效期 ${esc(s.ttl_s)}s · 来源 ${esc(prov)}`
+          + (bfs ? ` · 补传/乱序 ${bfs} 条` : "") + `</div>
+        <div class="state-src-hint">${esc(s.user_hint || "")}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function stRenderReply(resp) {
+    const reply = (resp && resp.reply) || {};
+    const rEl = $("stateReply");
+    if (rEl) rEl.textContent = reply.text || "—";
+    const fEl = $("stateFollow");
+    if (fEl) {
+      const q = resp && resp.follow_up_question;
+      if (q) { fEl.textContent = "追问：" + q; fEl.classList.remove("hidden"); }
+      else { fEl.textContent = ""; fEl.classList.add("hidden"); }
+    }
+    const ctx = (resp && resp.context) || {};
+    const known = ctx.known_facts || [];
+    const pending = ctx.pending || [];
+    const conflicts = ctx.conflicts || [];
+
+    const kEl = $("stateKnown");
+    if (kEl) {
+      kEl.innerHTML = known.length ? known.map((f) => `<div class="state-item">
+        <div class="state-item-h"><b>${esc(f.label)}</b> ${stChip(f.status === "known" ? "已知" : f.status, "s-ok")}</div>
+        <div class="state-item-v">${esc(stValueText(f))}</div>
+        <div class="state-item-e">${esc(stEvidenceLine(f.evidence))}</div>
+        <div class="state-item-n">${esc(f.note || "")}</div>
+      </div>`).join("") : '<div class="cam-empty">暂无已知事实。</div>';
+    }
+
+    const pEl = $("statePending");
+    if (pEl) {
+      pEl.innerHTML = pending.length ? pending.map((p) => `<div class="state-item">
+        <div class="state-item-h"><b>待确认</b> ${stChip(p.severity || "info", "s-warn")}</div>
+        <div class="state-item-v">${esc(p.question || "")}</div>
+        <div class="state-item-e">理由：${esc(p.reason || "—")}</div>
+        <button class="mini" type="button" data-pkey="${esc(p.key)}">记录我的回答</button>
+      </div>`).join("") : '<div class="cam-empty">没有待确认项。</div>';
+    }
+
+    const cEl = $("stateConflicts");
+    if (cEl) {
+      cEl.innerHTML = conflicts.length ? conflicts.map((c) => `<div class="state-item state-conflict">
+        <div class="state-item-h"><b>冲突</b> ${stChip(c.severity || "info", "s-bad")}</div>
+        <div class="state-item-v">${esc(c.description || "")}</div>
+      </div>`).join("") : '<div class="cam-empty">没有冲突或缺失。</div>';
+    }
+
+    const lEl = $("stateLayers");
+    if (lEl) {
+      const obs = (resp && resp.layers && resp.layers.observations) || [];
+      const derived = (resp && resp.layers && resp.layers.derived) || [];
+      const obsLines = obs.slice(0, 10).map((o) => `${o.source}:${o.event}`
+        + `（观测 ${o.observed_at_utc || "未提供"}，接收 ${o.received_at_utc}）`
+        + (o.backfilled ? "【补传】" : "") + (o.out_of_order ? "【乱序】" : ""));
+      const derLines = derived.map((d) => `${d.label}=${d.status}` + (d.value ? `（${stValueText(d)}）` : ""));
+      lEl.innerHTML = `<div class="state-layer"><b>① 原始观测</b><br>${obsLines.length ? obsLines.map(esc).join("<br>") : "—"}</div>`
+        + `<div class="state-layer"><b>② 派生状态</b><br>${derLines.length ? derLines.map(esc).join("<br>") : "—"}</div>`
+        + `<div class="state-layer"><b>③ 交互决策</b><br>已知 ${known.length} · 待确认 ${pending.length} · 冲突 ${conflicts.length}<br>${esc(reply.text || "")}</div>`;
+    }
+  }
+
+  async function stateDeviceId() {
+    const dev = camDeviceId();
+    if (dev) return dev;
+    try {
+      const { body } = await getJSON("/api/v1/devices");
+      const list = (body && body.devices) || [];
+      return list.length ? list[0].device_id : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function stateRefresh() {
+    const dev = await stateDeviceId();
+    stState.device = dev;
+    const chip = $("stateDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    const sum = $("stateSummary");
+    if (!dev) {
+      if (sum) sum.textContent = "请先在顶部选择设备（或打开相机让系统识别到设备）。";
+      return;
+    }
+    try {
+      const { status, body } = await getJSON(ST.state + "?device_id=" + encodeURIComponent(dev));
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      stState.state = body.state;
+      if (sum) sum.textContent = (body.state.overall && body.state.overall.note) || "—";
+      stRenderSources(body.state);
+    } catch (e) {
+      if (sum) sum.textContent = "读取多源状态失败：" + ((e && e.message) || e);
+      addLog("warn", "多源状态读取失败：" + ((e && e.message) || e));
+    }
+  }
+
+  async function stateBuild() {
+    const dev = await stateDeviceId();
+    stState.device = dev;
+    const qEl = $("stateQInput");
+    const question = qEl ? qEl.value : "";
+    const chip = $("stateDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    if (!dev) {
+      const rEl = $("stateReply");
+      if (rEl) rEl.textContent = "请先选择设备，再按证据回答（系统不会为不知道的设备编造状态）。";
+      return;
+    }
+    try {
+      let url = ST.context + "?device_id=" + encodeURIComponent(dev);
+      if (question) url += "&question=" + encodeURIComponent(question);
+      const { status, body } = await getJSON(url);
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      stState.ctx = body;
+      stRenderReply(body);
+      addLog("info", `上下文：问「${question || "总体状态"}」→ 意图 ${body.reply && body.reply.intent}，`
+        + `已知 ${(body.context.known_facts || []).length} 项，待确认 ${(body.context.pending || []).length} 项`);
+    } catch (e) {
+      const rEl = $("stateReply");
+      if (rEl) rEl.textContent = "构建上下文失败：" + ((e && e.message) || e);
+      addLog("warn", "构建上下文失败：" + ((e && e.message) || e));
+    }
+  }
+
+  async function stateAnswer(pendingKey) {
+    const dev = await stateDeviceId();
+    if (!dev || !pendingKey) return;
+    try {
+      const { status, body } = await postJSON(ST.answer, {
+        device_id: dev, pending_key: pendingKey, action: "ack", text: "已了解",
+      });
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      addLog("info", `已记录对「${pendingKey}」的回答：${body.note || ""}`);
+      await stateBuild();
+    } catch (e) {
+      addLog("warn", "记录回答失败：" + ((e && e.message) || e));
+    }
+  }
+
+  function stIsoAgo(ms) {
+    return new Date(Date.now() - ms).toISOString();
+  }
+
+  async function stateInject(kind) {
+    const dev = await stateDeviceId();
+    if (!dev) {
+      addLog("warn", "注入失败：还没有选定设备");
+      $("toolHint").textContent = "注入回放失败：请先选择设备";
+      return;
+    }
+    const now = Date.now();
+    let items = [];
+    if (kind === "normal") {
+      items = [
+        { source: "gnss", event: "fix", observed_at: new Date(now).toISOString(),
+          value: { lat: 31.230416, lon: 121.473701, fix_quality: 1, satellites: 9 } },
+        { source: "motion", event: "sample", observed_at: new Date(now).toISOString(),
+          value: { magnitude_mps2: 9.81, moving: false } },
+        { source: "network", event: "heartbeat", observed_at: new Date(now).toISOString(),
+          value: { online: true } },
+        { source: "vision", event: "usable", observed_at: new Date(now).toISOString(), value: {} },
+      ];
+    } else if (kind === "nofix") {
+      items = [
+        { source: "gnss", event: "fix", observed_at: stIsoAgo(65000),
+          value: { lat: 31.230416, lon: 121.473701, fix_quality: 1, satellites: 7 } },
+        { source: "gnss", event: "no_fix", observed_at: new Date(now).toISOString(), value: {} },
+        { source: "motion", event: "sample", observed_at: new Date(now).toISOString(),
+          value: { magnitude_mps2: 13.6, moving: true } },
+        { source: "network", event: "heartbeat", observed_at: new Date(now).toISOString(),
+          value: { online: true } },
+      ];
+    } else if (kind === "occluded") {
+      items = [
+        { source: "vision", event: "occluded", observed_at: new Date(now).toISOString(), value: {} },
+        { source: "network", event: "heartbeat", observed_at: new Date(now).toISOString(),
+          value: { online: true } },
+      ];
+    }
+    try {
+      const { status, body } = await postJSON(ST.replay, {
+        device_id: dev, source_kind: "replay", items,
+      });
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      addLog("info", `已回放注入 ${body.count} 条来源观测（明确来源 replay，counts_as_live=0）`);
+      $("toolHint").textContent = "已注入回放数据（明确来源，非真实证据）";
+      await stateRefresh();
+      await stateBuild();
+    } catch (e) {
+      addLog("warn", "注入回放失败：" + ((e && e.message) || e));
+    }
+  }
+
+  function bindStateUI() {
+    const btn = $("btnState");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const open = togglePanel("statePanel", btn);
+      if (open) { stateRefresh(); stateBuild(); }
+      $("toolHint").textContent = open
+        ? "多源状态：各来源独立数据年龄；回答只依据证据，缺证据就问"
+        : "多源状态已收起";
+    });
+    $("closeState").addEventListener("click", () => {
+      setPanel("statePanel", false);
+      btn.classList.remove("is-on");
+    });
+    $("stateRefresh").addEventListener("click", () => stateRefresh());
+    $("stateRebuild").addEventListener("click", () => stateBuild());
+    $("stateAskBtn").addEventListener("click", () => stateBuild());
+    $("stateQInput").addEventListener("keydown", (e) => {
+      if (e && e.key === "Enter") stateBuild();
+    });
+    $("stateInjectNormal").addEventListener("click", () => stateInject("normal"));
+    $("stateInjectNoFix").addEventListener("click", () => stateInject("nofix"));
+    $("stateInjectOccluded").addEventListener("click", () => stateInject("occluded"));
+    $("statePending").addEventListener("click", (e) => {
+      const el = e && e.target;
+      if (!el || !el.getAttribute) return;
+      const k = el.getAttribute("data-pkey");
+      if (k) stateAnswer(k);
+    });
+  }
+
+  window.__stateDebug = {
+    refresh: stateRefresh, build: stateBuild, inject: stateInject, answer: stateAnswer,
+    renderSources: stRenderSources, renderReply: stRenderReply,
+    state: () => ({ device: stState.device, state: stState.state, ctx: stState.ctx }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -5165,6 +5481,7 @@
   bindHelpUI();
   bindNlUI();
   bindVoiceUI();
+  bindStateUI();
   renderLogs();
 
   loadDevices();

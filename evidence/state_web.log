@@ -1,0 +1,75 @@
+﻿================================================================================
+前端「多源状态 + 交互上下文」自检（打桩 DOM，不需要浏览器）
+================================================================================
+  ✔ SW0 选定设备后可读状态（camDeviceId 有值）
+
+[SW1] 各来源独立渲染：状态徽标 + 数据年龄来自接口
+  ✔ SW1.1 渲染 4 个来源卡片  4
+  ✔ SW1.2 文案含「数据年龄」  <div class="state-src">
+        <div class="state-src-head">
+          <span class="state-src-label">定位（GNSS）</span>
+   
+  ✔ SW1.3 文案含「当前有效」
+  ✔ SW1.4 文案含各来源标签（定位/运动/网络/画面）
+  ✔ SW1.5 汇总来自接口 overall.note  共 4 个来源：当前可用 4 个，陈旧 0 个，本次失败 0 个，未尝试 0 个。
+
+[SW2] ★ 陈旧/失败不显示成当前值；user_hint 原样展示
+  ✔ SW2.1 陈旧来源显示「陈旧」徽标
+  ✔ SW2.2 失败来源显示「本次失败」徽标
+  ✔ SW2.3 ★ 陈旧提示原样展示（不代表当前位置）  <div class="state-src">
+        <div class="state-src-head">
+          <span class="state-src-label">定位（GNSS）</span>
+          <span class="snap-chip s-warn">陈旧</span>
+        </div>
+        <div clas
+  ✔ SW2.4 数据年龄按原观测时间渲染（1.1 分钟前）  <div class="state-src">
+        <div class="state-src-head">
+          <span class="state-src-label">定位（GNSS）</span>
+          <span class="snap-chip s-warn">陈旧</span>
+        </div>
+        <div clas
+
+[SW3] 无硬件回放：POST /sources/replay 且 source_kind=replay
+  ✔ SW3.1 真的 POST /api/v1/sources/replay
+  ✔ SW3.2 ★ source_kind=replay（明确来源，非真实证据）  replay
+  ✔ SW3.3 回放含 gnss no_fix 与 network heartbeat  gnss:fix,gnss:no_fix,motion:sample,network:heartbeat
+
+[SW4] ★ 回答来自后端 reply.text；追问来自 follow_up_question
+  ✔ SW4.1 ★ 回答文本等于后端 reply.text  无法给出当前位置：最近一次有效位置在 1.1 分钟前（已超过有效期），只是历史参考，不代表当前位置。
+  ✔ SW4.2 追问来自 follow_up_question（显示且可见）  追问：当前位置已过期（最近有效位置在 1.1 分钟前）。要不要现在重新定位一次？
+  ✔ SW4.3 已知事实渲染出证据来源与规则版本  <div class="state-item">
+        <div class="state-item-h"><b>网络在线</b> <span class="snap-chip s-ok">已知</span></div>
+        <div class="state-item-v">在线</div>
+ 
+  ✔ SW4.4 冲突渲染出来
+
+[SW5] ★ 遮挡/模型推断不被说成危险（原样渲染后端文案）
+  ✔ SW5.1 ★ 回答明确'不能用现有证据判断是否危险'  不能用现有证据判断是否危险。画面不可用（疑似遮挡）只表示这张图看不清，不等于存在危险。而且画面可用性只是模型推断，不是对危险的观测。
+  ✔ SW5.2 ★ 回答明确'不等于存在危险'  不能用现有证据判断是否危险。画面不可用（疑似遮挡）只表示这张图看不清，不等于存在危险。而且画面可用性只是模型推断，不是对危险的观测。
+  ✔ SW5.3 ★ 回答点明'模型推断'  不能用现有证据判断是否危险。画面不可用（疑似遮挡）只表示这张图看不清，不等于存在危险。而且画面可用性只是模型推断，不是对危险的观测。
+  ✔ SW5.4 已知事实把视觉标成'模型推断'  <div class="state-item">
+        <div class="state-item-h"><b>画面可用性（模型推断）</b> <span class="snap-chip s-ok">已知</span></div>
+        <div class="state-item-v">occ
+
+[SW6] 待确认项可回答 → POST /context/answer 带 pending_key
+  ✔ SW6.1 待确认渲染出「记录我的回答」按钮  <div class="state-item">
+        <div class="state-item-h"><b>待确认</b> <span class="snap-chip s-warn">high</span></div>
+        <div class="state-item-v">要不要重新定位
+  ✔ SW6.2 ★ POST /context/answer 带 pending_key=location  [object Object]
+
+[SW7] 三层对照渲染
+  ✔ SW7.1 三层标题齐全（原始观测/派生状态/交互决策）  <div class="state-layer"><b>① 原始观测</b><br>gnss:fix（观测 2026-11-27T01:00:00.000Z，接收 2026-11-27T01:00:00.000Z）【补传】</div><div class="state-layer"><b>② 派生状态</b><br>当
+  ✔ SW7.2 补传观测标注「补传」  <div class="state-layer"><b>① 原始观测</b><br>gnss:fix（观测 2026-11-27T01:00:00.000Z，接收 2026-11-27T01:00:00.000Z）【补传】</div><div class="state-layer"><b>② 派生状态</b><br>当前位置=known（{&quot;lat&quot;:1.2,&quot;lon
+
+[SW8] 源码级红线核对
+  ✔ SW8.1 页面含多源状态面板与上下文区
+  ✔ SW8.2 ★ 回答文本来自后端 reply.text（前端不自己编结论）
+  ✔ SW8.3 ★ 追问来自 follow_up_question
+  ✔ SW8.4 ★ 状态与提示来自后端字段（data_age_ms / user_hint）
+  ✔ SW8.5 ★ 前端区分「模型推断」（evidence_kind=model_inference）
+  ✔ SW8.6 页面不含「准确率」
+  ✔ SW8.7 无硬件回放走 source_kind=replay
+  ✔ SW8.8 调试入口暴露 refresh/build/inject/answer
+
+================================================================================
+=== 全部通过（33 项断言）===

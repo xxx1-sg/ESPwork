@@ -102,6 +102,19 @@ except ImportError:
     sys.path.insert(0, BASE_DIR)
     import vision_service
 
+# ---- 第 10 周：区分传感器观测与当前状态（多源独立记账 + 数据年龄 + 陈旧/失败/未尝试）----
+try:
+    import sensor_state_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import sensor_state_service
+# ---- 第 11 周：根据多源证据组织交互上下文（观测→派生→决策三层 + 已知事实/待确认/追问）----
+try:
+    import context_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import context_service
+
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
 # 第 5 周：录音与播报音频的落盘目录（与照片目录并列，便于一起备份/取证）
@@ -570,6 +583,18 @@ def db_init():
     finally:
         conn.close()
     os.makedirs(VISION_INFER_DIR, exist_ok=True)
+    # 第 10 周：多源观测表（source_observations）
+    conn = db_connect()
+    try:
+        sensor_state_service.db_init(conn)
+    finally:
+        conn.close()
+    # 第 11 周：上下文快照 / 追问回答表（context_snapshots / context_answers）
+    conn = db_connect()
+    try:
+        context_service.db_init(conn)
+    finally:
+        conn.close()
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
     conn = db_connect()
     try:
@@ -3748,6 +3773,20 @@ vision_service.bind(
     utc_now=utc_now_iso,
 )
 
+# ===========================================================================
+# 第 10/11 周：多源状态与交互上下文
+#   ★ 两个服务都只通过 bind 注入 db_path / utc_now；context_service 内部
+#     直接 import sensor_state_service 读取第 10 周状态（同一进程、同一数据库）。
+# ===========================================================================
+sensor_state_service.bind(
+    db_path=DB_PATH,
+    utc_now=utc_now_iso,
+)
+context_service.bind(
+    db_path=DB_PATH,
+    utc_now=utc_now_iso,
+)
+
 
 # ===========================================================================
 # HTTP 层
@@ -3811,7 +3850,9 @@ class Handler(BaseHTTPRequestHandler):
                         # 第 7 周：按需快照的设备侧三个上报口（begin / upload / fail）
                         "/api/v1/cam/snapshot/begin",
                         "/api/v1/cam/snapshot/upload",
-                        "/api/v1/cam/snapshot/fail")
+                        "/api/v1/cam/snapshot/fail",
+                        # 第 10 周：设备上报某个来源的观测（定位/运动/网络/视觉可用性）
+                        "/api/v1/sources/observation")
 
         if path in DEVICE_PATHS:
             if not self._token_ok():
@@ -3929,6 +3970,19 @@ class Handler(BaseHTTPRequestHandler):
             handler = lambda: vision_service.respond_ask(ask_id, payload)
         elif path == "/api/v1/proactive/task_test":
             handler = lambda: vision_service.record_task_test(payload)
+        # ---- 第 10 周：多源观测入库 / 回放（各来源独立记账）----
+        elif path == "/api/v1/sources/observation":
+            handler = lambda: sensor_state_service.record_observation(payload)
+        elif path == "/api/v1/sources/replay":
+            handler = lambda: sensor_state_service.record_replay(payload)
+        # ---- 第 11 周：根据多源证据组织交互上下文 ----
+        elif path == "/api/v1/context/build":
+            handler = lambda: context_service.build_context(
+                (payload or {}).get("device_id"),
+                (payload or {}).get("question"),
+                persist=bool((payload or {}).get("persist", True)))
+        elif path == "/api/v1/context/answer":
+            handler = lambda: context_service.answer_pending(payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4451,6 +4505,28 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/v1/proactive/ask/"):
             ask_id = path[len("/api/v1/proactive/ask/"):]
             self._send_json(*vision_service.get_ask(ask_id))
+        # ---- 第 10 周：多源状态（各来源独立、含数据年龄）----
+        elif path == "/api/v1/sources/defs":
+            self._send_json(*sensor_state_service.source_defs())
+        elif path == "/api/v1/sources/state":
+            self._send_json(*sensor_state_service.state_endpoint(q("device_id")))
+        elif path == "/api/v1/sources/summary":
+            self._send_json(*sensor_state_service.summary(q("device_id")))
+        elif path == "/api/v1/sources/observations":
+            self._send_json(*sensor_state_service.list_observations(
+                q("device_id"), q("source"), q("limit", "100")))
+        # ---- 第 11 周：交互上下文（三层对照 + 已知事实/待确认/追问）----
+        elif path == "/api/v1/context/rules":
+            self._send_json(*context_service.rules_info())
+        elif path == "/api/v1/context/snapshots":
+            self._send_json(*context_service.list_snapshots(
+                q("device_id"), q("limit", "20")))
+        elif path == "/api/v1/context/conflicts":
+            self._send_json(*context_service.list_conflicts(
+                q("device_id"), q("limit", "20")))
+        elif path == "/api/v1/context":
+            self._send_json(*context_service.compute_context(
+                q("device_id"), q("question")))
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -4652,6 +4728,21 @@ def main():
     print("             GET  /api/v1/proactive/summary            状态汇总与冷却时间")
     print("             POST /api/v1/proactive/task_test          记录一次完整任务测试与问题归因")
     print("  冷却     : 拒绝/忽略/同意后冷却 %d 秒，期内不再重复打扰" % vision_service.ASK_COOLDOWN_S)
+    print("  ---- 第 10 周：区分传感器观测与当前状态 ----")
+    print("  观测入库 : POST /api/v1/sources/observation    {device_id,source,event,observed_at,value,source_kind}")
+    print("             POST /api/v1/sources/replay         {device_id,items:[...]}  明确来源的回放（counts_as_live=0）")
+    print("  状态查询 : GET  /api/v1/sources/state?device_id=   各来源独立状态 + 数据年龄（当前/陈旧/失败/未尝试）")
+    print("             GET  /api/v1/sources/observations?device_id=&source=  原始观测（按原观测时间保留）")
+    print("             GET  /api/v1/sources/summary?device_id=            按来源汇总 + 补传/乱序计数")
+    print("             GET  /api/v1/sources/defs                          来源登记表与各来源有效期")
+    print("  红线     : 观测时间≠接收时间；GNSS no_fix≠设备故障；无有效解不补造位置；陈旧值不作当前位置")
+    print("  ---- 第 11 周：根据多源证据组织交互上下文 ----")
+    print("  上下文   : GET  /api/v1/context?device_id=&question=     三层对照 + 已知事实/待确认/追问（不落库）")
+    print("             POST /api/v1/context/build                 构建并落库一次上下文快照")
+    print("             POST /api/v1/context/answer                {device_id,pending_key,action,text} 记录对追问的回答")
+    print("             GET  /api/v1/context/snapshots | /conflicts 上下文快照 / 冲突样例")
+    print("             GET  /api/v1/context/rules                 规则清单与规则版本")
+    print("  红线     : 遮挡≠危险；陈旧坐标≠当前位置；模型推断≠观测；无法确认保持待确认")
     print("=" * 70)
     try:
         srv.serve_forever()
