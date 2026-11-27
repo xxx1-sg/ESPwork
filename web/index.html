@@ -376,6 +376,76 @@
       <div class="cam-empty">还没有请求记录。</div>
     </div>
   </div>
+
+  <!-- ══════════ 第 8/9 周：视觉推理反馈 + 用视觉事件触发主动询问 ══════════
+       第 8 周：把"模型返回一个标签和分数"变成看得懂的反馈——
+         · 明确区分"看到了什么"和"还不能确定什么"；
+         · 分数只作"模型自评分（未校准）"展示，绝不写成正确率；
+         · 低分/未知给"还不确定"，可重新采集、可人工纠正。
+       第 9 周：画面不可用时，系统主动问一句"要不要重拍"，并尊重用户选择
+         （重拍 / 不用了 / 忽略），回应后进入冷却，冷却期内不再反复打扰。 -->
+  <div class="vis-block" id="visionBox">
+    <div class="vis-head">
+      <span class="vis-title">视觉推理反馈</span>
+      <span id="visState" class="snap-chip s-idle">未推理</span>
+      <span class="snap-spacer"></span>
+      <button id="visInfer" class="mini mini-primary" type="button"
+              title="对当前这次按需快照做一次真实推理（教师基线：从 JPEG 字节量亮度/纹理）">
+        推理当前画面
+      </button>
+      <button id="visModels" class="mini" type="button" title="查看教师/学生/静态三种模型与阈值">模型信息</button>
+    </div>
+
+    <div class="vis-body">
+      <div class="vis-shot">
+        <img id="visImg" class="snap-img hidden" alt="本次推理的输入画面" />
+        <div id="visPh" class="snap-ph">
+          <div class="snap-ph-title" id="visPhTitle">还没有推理</div>
+          <div class="snap-ph-sub" id="visPhSub">
+            先点上方「查看环境」取一张，再点「推理当前画面」。本模型只测画面可用性/遮挡，
+            不做物体识别，也不判断位置或人身安全。
+          </div>
+        </div>
+      </div>
+
+      <div class="vis-info">
+        <div class="vis-label" id="visLabel">—</div>
+        <div class="vis-score" id="visScore">分数：—</div>
+        <div class="vis-line" id="visSeen">看到了什么：—</div>
+        <div class="vis-line" id="visUncertain">还不能确定：—</div>
+        <div class="vis-top" id="visTop">—</div>
+        <div class="vis-model" id="visModel">模型：—</div>
+        <div class="vis-limits" id="visLimits">—</div>
+        <div class="vis-correct">
+          <label for="visCorrectSel">人工纠正：</label>
+          <select id="visCorrectSel" class="mini"></select>
+          <button id="visConfirm" class="mini" type="button">模型判断正确</button>
+          <button id="visCorrect" class="mini" type="button">模型错了，按所选纠正</button>
+          <button id="visRecapture" class="mini" type="button">重新采集</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="vis-ask hidden" id="visAskBox">
+      <div class="vis-ask-q" id="visAskQ">—</div>
+      <div class="vis-ask-acts">
+        <button id="visAskAccept" class="mini mini-primary" type="button">重拍一张</button>
+        <button id="visAskDecline" class="mini" type="button">不用了</button>
+        <button id="visAskIgnore" class="mini" type="button">忽略</button>
+      </div>
+      <div class="vis-ask-note" id="visAskNote"></div>
+    </div>
+
+    <div class="vis-summary" id="visSummary">—</div>
+
+    <div class="snap-hist-head">
+      <span>推理记录<span class="h2-note">真实推理 = 教师基线/已就绪学生模型；静态标签仅界面联调，不计入真实证据</span></span>
+      <span id="visHistCount" class="chip">0 条</span>
+    </div>
+    <div id="visHistory" class="snap-hist">
+      <div class="cam-empty">还没有推理记录。</div>
+    </div>
+  </div>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

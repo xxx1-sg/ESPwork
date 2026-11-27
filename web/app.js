@@ -1796,6 +1796,320 @@
   };
 
   // ==========================================================================
+  // ⑧ 视觉推理反馈 + 主动询问（第 8/9 周）
+  //
+  // 第 8 周要回答：模型返回一个标签和分数，页面怎么表达"看到了什么 / 还不能确定什么"？
+  //   V-F1 **分数永远只作"模型自评分（未校准）"展示**，绝不写成现实正确率。
+  //   V-F2 **拒识（还不确定）时不硬给标签**，明确说"模型给不出确定结论"，并提示可重采/纠正。
+  //   V-F3 结论、'看到了什么'、'还不能确定' 全部来自后端字段，前端不自己编。
+  //   V-F4 场景粗分类要显式提示"不能用于判断精确位置或人身安全"（limits 原样展示）。
+  //
+  // 第 9 周要回答：画面不可用时，系统能否主动问"要不要重拍"，并尊重用户选择？
+  //   V-F5 只有后端判定不可用并给出 pending 询问时才弹问句；用户"不用了/忽略"后
+  //        进入冷却，页面不再重复弹（冷却由后端强制，前端只负责渲染）。
+  // ==========================================================================
+  const VIS = {
+    infer:   "/api/v1/vision/infer",
+    base:    "/api/v1/vision/inference/",
+    list:    "/api/v1/vision/inferences",
+    summary: "/api/v1/vision/summary",
+    models:  "/api/v1/vision/models",
+    askBase: "/api/v1/proactive/ask/",
+    asks:    "/api/v1/proactive/asks",
+    askSummary: "/api/v1/proactive/summary",
+  };
+
+  const vis = { iid: null, rec: null, ask: null, rows: [] };
+
+  function visEl(id) { return $(id); }
+
+  function visSetChip(text, cls) {
+    const el = visEl("visState");
+    if (!el) return;
+    el.textContent = text || "未推理";
+    el.className = "snap-chip " + (cls || "s-idle");
+  }
+
+  function visClearImage(title, sub) {
+    const img = visEl("visImg"), ph = visEl("visPh");
+    if (img) { img.removeAttribute("src"); img.classList.add("hidden"); }
+    if (ph) ph.classList.remove("hidden");
+    if (title) {
+      const t = visEl("visPhTitle"), s = visEl("visPhSub");
+      if (t) t.textContent = title;
+      if (s) s.textContent = sub || "";
+    }
+  }
+
+  function visShowImage(rec) {
+    const img = visEl("visImg"), ph = visEl("visPh");
+    if (!img || !rec || !rec.image_url) return;
+    img.setAttribute("src", `${rec.image_url}?iid=${encodeURIComponent(rec.inference_id)}`);
+    img.classList.remove("hidden");
+    if (ph) ph.classList.add("hidden");
+  }
+
+  function visShowAsk(ask) {
+    vis.ask = ask;
+    const box = visEl("visAskBox");
+    if (box) box.classList.remove("hidden");
+    const q = visEl("visAskQ");
+    if (q) q.textContent = ask && ask.question ? ask.question : "要不要重拍一张？";
+    const note = visEl("visAskNote");
+    if (note) {
+      note.textContent = "回应后进入冷却：冷却期内即使画面再次不可用，也不会再反复询问。";
+    }
+  }
+
+  function visHideAsk() {
+    vis.ask = null;
+    const box = visEl("visAskBox");
+    if (box) box.classList.add("hidden");
+  }
+
+  function visFillLabels(labels, selected) {
+    const sel = visEl("visCorrectSel");
+    if (!sel) return;
+    const list = Array.isArray(labels) && labels.length ? labels : ["usable", "occluded"];
+    sel.innerHTML = list.map((l) =>
+      `<option value="${esc(l)}"${l === selected ? " selected" : ""}>${esc(l)}</option>`).join("");
+  }
+
+  function visRender(rec, ask) {
+    if (!rec) return;
+    vis.rec = rec;
+    vis.iid = rec.inference_id;
+
+    const abst = !!rec.abstained;
+    let chip, cls;
+    if (abst) { chip = "还不确定"; cls = "s-warn"; }
+    else if (rec.label === "usable") { chip = "画面可用"; cls = "s-ok"; }
+    else if (rec.label === "occluded") { chip = "画面不可用"; cls = "s-bad"; }
+    else { chip = rec.label_text || rec.label || "有结果"; cls = "s-wait"; }
+    visSetChip(chip, cls);
+
+    const lab = visEl("visLabel");
+    if (lab) lab.textContent = abst ? "还不确定（模型未给出结论）"
+      : (rec.label_text || rec.label || "—");
+
+    // ★ V-F1：分数只作"模型自评分（未校准）"，永远不写成正确率
+    const sc = (rec.score === null || rec.score === undefined) ? "—" : Number(rec.score).toFixed(2);
+    const score = visEl("visScore");
+    if (score) score.textContent = `分数：${sc}（模型自评分 · 未校准，不代表正确率）`;
+
+    const seen = visEl("visSeen");
+    if (seen) seen.textContent = "看到了什么：" + (rec.seen || "—");
+    const unc = visEl("visUncertain");
+    if (unc) unc.textContent = "还不能确定："
+      + (abst ? (rec.abstain_reason || rec.uncertain || "—") : (rec.uncertain || "—"));
+
+    const top = visEl("visTop");
+    if (top) {
+      const tops = Array.isArray(rec.top) ? rec.top : [];
+      top.textContent = tops.length
+        ? "候选：" + tops.map((t) => `${t.label} ${Number(t.score).toFixed(2)}`).join(" / ")
+        : "候选：—";
+    }
+
+    const model = visEl("visModel");
+    if (model) {
+      const m = rec.model || {};
+      model.textContent = `模型：${m.id || "—"} v${m.version || "—"}（${m.role || "?"}）`
+        + ` · 运行位置：${m.runtime_location || "—"}`;
+    }
+
+    // ★ V-F4：场景粗分类的限制原样展示（不能当位置/人身安全判断）
+    const lim = visEl("visLimits");
+    if (lim) lim.textContent = rec.limits || "—";
+
+    visFillLabels(rec.labels, rec.label);
+
+    if (rec.has_image) visShowImage(rec);
+    else visClearImage("没有输入图像", "这条推理没有保存的输入图。");
+
+    if (ask && ask.status === "pending") visShowAsk(ask);
+    else if (!vis.ask) visHideAsk();
+  }
+
+  async function visInfer() {
+    const sid = (snap.rec && snap.rec.snapshot_id) || snap.id;
+    const dev = camDeviceId();
+    if (!sid) {
+      visClearImage("还没有可推理的画面", "先点上方「查看环境」取一张，再点「推理当前画面」。");
+      visSetChip("无画面", "s-idle");
+      addLog("warn", "视觉推理：还没有可推理的快照，请先按需采集一张");
+      return;
+    }
+    const btn = visEl("visInfer");
+    if (btn) btn.disabled = true;
+    visSetChip("推理中…", "s-wait");
+    try {
+      const { status, body } = await postJSON(VIS.infer,
+        { device_id: dev, snapshot_id: sid, task: "image_usability" });
+      if (status >= 400 || !body || !body.inference) {
+        throw new Error(snapErrorText(status, body));
+      }
+      visRender(body.inference, body.proactive_ask);
+      if (body.inference.abstained) {
+        addLog("warn", `模型还不确定：${body.inference.abstain_reason || "分数不足"}（可重新采集或人工纠正）`);
+      } else {
+        addLog("ok", `推理完成：${body.inference.label_text}（自评分 ${body.inference.score}，未校准）`);
+      }
+      if (body.proactive_ask) {
+        addLog("info", `画面不可用，系统主动询问：${body.proactive_ask.question}`);
+      }
+      await visHistory();
+      await visSummary();
+    } catch (e) {
+      const msg = (e && e.message) ? e.message : String(e);
+      visClearImage("推理失败", msg);
+      visSetChip("推理失败", "s-bad");
+      addLog("warn", `视觉推理失败：${msg}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function visFeedback(action) {
+    if (!vis.iid) { addLog("warn", "还没有推理结果可反馈"); return; }
+    const payload = { action, actor: "ui" };
+    if (action === "correct") {
+      const sel = visEl("visCorrectSel");
+      if (sel && sel.value) payload.corrected_label = sel.value;
+    }
+    try {
+      const { status, body } = await postJSON(
+        `${VIS.base}${encodeURIComponent(vis.iid)}/feedback`, payload);
+      if (status >= 400 || !body || !body.ok) throw new Error(snapErrorText(status, body));
+      if (body.inference) visRender(body.inference);
+      addLog(action === "correct" ? "warn" : "info",
+        action === "correct" ? "已记录人工纠正：模型判断被标为误判，进入高分误判对照"
+                             : "已确认模型判断正确");
+      await visHistory();
+      await visSummary();
+    } catch (e) {
+      addLog("warn", `提交反馈失败：${(e && e.message) || e}`);
+    }
+  }
+
+  async function visRecapture() {
+    if (!vis.iid) { addLog("warn", "还没有推理结果可重新采集"); return; }
+    try {
+      const { status, body } = await postJSON(
+        `${VIS.base}${encodeURIComponent(vis.iid)}/recapture`, { device_id: camDeviceId() });
+      if (status === 202 || (body && body.ok)) {
+        if (body && body.recapture_snapshot && body.recapture_snapshot.snapshot_id) {
+          snap.id = body.recapture_snapshot.snapshot_id;
+        }
+        visSetChip("已登记重拍", "s-wait");
+        addLog("info", "已登记一次重新采集：等设备取图后，再点「推理当前画面」形成闭环");
+      } else {
+        throw new Error(snapErrorText(status, body));
+      }
+      await visHistory();
+    } catch (e) {
+      addLog("warn", `重新采集失败：${(e && e.message) || e}`);
+    }
+  }
+
+  async function visAskRespond(action) {
+    if (!vis.ask) return;
+    try {
+      const { status, body } = await postJSON(
+        `${VIS.askBase}${encodeURIComponent(vis.ask.ask_id)}/respond`, { action, by: "ui" });
+      if (status >= 400 || !body || !body.ok) throw new Error(snapErrorText(status, body));
+      visHideAsk();
+      if (action === "accept" && body.recapture_snapshot && body.recapture_snapshot.snapshot_id) {
+        snap.id = body.recapture_snapshot.snapshot_id;
+      }
+      addLog(action === "accept" ? "info" : "info",
+        `${body.user_choice || ""}：${body.note || ""}`);
+      await visSummary();
+      await visHistory();
+    } catch (e) {
+      addLog("warn", `回应询问失败：${(e && e.message) || e}`);
+    }
+  }
+
+  async function visHistory() {
+    const dev = camDeviceId();
+    const url = VIS.list + `?limit=10` + (dev ? `&device_id=${encodeURIComponent(dev)}` : "");
+    const box = visEl("visHistory"), cnt = visEl("visHistCount");
+    try {
+      const { body } = await getJSON(url);
+      const list = (body && Array.isArray(body.inferences)) ? body.inferences : [];
+      vis.rows = list;
+      if (cnt) cnt.textContent = `${list.length} 条`;
+      if (!box) return;
+      if (!list.length) {
+        box.innerHTML = '<div class="cam-empty">还没有推理记录。</div>';
+        return;
+      }
+      box.innerHTML = list.map((r) => {
+        const abst = !!r.abstained;
+        const badge = abst ? "还不确定" : (r.label_text || r.label || "—");
+        const kind = r.evidence_kind === "static_ui_only" ? "静态"
+          : (r.source === "replay" ? "回放" : (r.simulated ? "模拟" : "真实"));
+        const score = (r.score === null || r.score === undefined) ? "—"
+          : `${Number(r.score).toFixed(2)}（未校准）`;
+        const note = r.abstain_reason || r.seen || r.explain || "";
+        return `<div class="snap-row">`
+          + `<span class="snap-badge">${esc(badge)}</span>`
+          + `<span class="snap-row-t">${esc(snapT(r.created_at_utc))}</span>`
+          + `<span class="snap-row-kind ${r.evidence_kind === "static_ui_only" ? "is-sim" : "is-live"}">${esc(kind)}</span>`
+          + `<span class="snap-row-note" title="${esc(note)}">${esc(score)} · ${esc(note)}</span>`
+          + `</div>`;
+      }).join("");
+    } catch (e) {
+      if (cnt) cnt.textContent = "—";
+    }
+  }
+
+  async function visSummary() {
+    const el = visEl("visSummary");
+    const dev = camDeviceId();
+    const url = VIS.summary + (dev ? `?device_id=${encodeURIComponent(dev)}` : "");
+    try {
+      const { body } = await getJSON(url);
+      if (!body || !body.ok) { if (el) el.textContent = "—"; return; }
+      const e = body.evidence || {}, f = body.feedback || {}, c = body.comparison || {};
+      if (el) {
+        el.textContent = `真实推理 ${e.real_model || 0} · 拒识 ${body.abstained || 0} · 低分 ${body.low_score || 0}`
+          + ` · 高分误判 ${c.high_score_misjudged || 0}/${c.high_score_total || 0}`
+          + ` · 正常样例 ${c.high_score_correct || 0}`
+          + ` · 反馈（确认 ${f.confirmed || 0} / 纠正 ${f.corrected || 0}）`
+          + ` · 静态标签 ${e.static_ui_only || 0}（不计入真实证据）`;
+      }
+    } catch (err) {
+      if (el) el.textContent = "—";
+    }
+  }
+
+  async function visModels() {
+    try {
+      const { body } = await getJSON(VIS.models);
+      const models = (body && body.models) || [];
+      const th = (body && body.thresholds) || {};
+      addLog("info", `模型登记（共 ${models.length} 个）：`);
+      models.forEach((m) => addLog("info",
+        `· ${m.id} v${m.version}（${m.role}）${m.is_real_model ? "真实模型" : "非真实模型"} — ${m.description}`));
+      addLog("info", `阈值：拒识<${th.abstain_below}，高分≥${th.high_score_at}；`
+        + "分数为未校准自评分，场景粗分类不能判断位置或人身安全");
+    } catch (e) {
+      addLog("warn", `读取模型信息失败：${(e && e.message) || e}`);
+    }
+  }
+
+  async function visLoad() { await visHistory(); await visSummary(); }
+
+  window.__visDebug = {
+    infer: visInfer, feedback: visFeedback, recapture: visRecapture,
+    respond: visAskRespond, history: visHistory, summary: visSummary, models: visModels,
+    render: visRender,
+    state: () => ({ iid: vis.iid, rec: vis.rec, ask: vis.ask, rows: vis.rows }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -1869,6 +2183,7 @@
       if (open) {
         camStartPolling();
         snapHistory();          // 第 7 周：顺手把"上一次请求的结果"摆出来（带自己的时间）
+        visLoad();              // 第 8/9 周：把视觉推理记录与汇总一并摆出来
         $("toolHint").textContent = "相机预览：画面来自板载 OV2640，每一帧都是真实拍摄";
         addLog("info", "打开相机预览（开始从后端拉取板载摄像头画面）");
       } else {
@@ -1900,6 +2215,15 @@
     $("snapCancel").addEventListener("click", () => { snapCancel(); });
     $("snapReplay").addEventListener("click", () => { snapReplay(); });
     $("snapPrune").addEventListener("click", () => { snapPrune(); });
+    // ④ 第 8/9 周：视觉推理反馈 + 主动询问
+    $("visInfer").addEventListener("click", () => { visInfer(); });
+    $("visModels").addEventListener("click", () => { visModels(); });
+    $("visConfirm").addEventListener("click", () => { visFeedback("confirm"); });
+    $("visCorrect").addEventListener("click", () => { visFeedback("correct"); });
+    $("visRecapture").addEventListener("click", () => { visRecapture(); });
+    $("visAskAccept").addEventListener("click", () => { visAskRespond("accept"); });
+    $("visAskDecline").addEventListener("click", () => { visAskRespond("decline"); });
+    $("visAskIgnore").addEventListener("click", () => { visAskRespond("ignore"); });
     // ④ 日志记录
     $("btnLog").addEventListener("click", () => {
       const open = togglePanel("logPanel", $("btnLog"));

@@ -1,0 +1,124 @@
+﻿
+[A] 模型层本身（直接调用 vision_model，合成 JPEG）
+  OK   A1 有内容的画面 → 判为可用 | usable
+  OK   A2 可用样例是高分 | 0.98
+  OK   A3 分数标注为未校准自评分
+  OK   A4 分数说明里点明'不等于现实正确率' | 这是模型自评分，未经校准，只在同一模型内部可比较，不等于现实正确率。
+  OK   A5 有'看到了什么'与'还不能确定'两句话
+  OK   A6 又暗又平 → 判为不可用（遮挡） | occluded
+  OK   A7 遮挡样例是高分 | 0.98
+  OK   A8 ★ 边界态 → 拒识（不给硬结论） | True
+  OK   A9 拒识时 label 为空（不硬猜）
+  OK   A10 拒识给出原因 | 模型自评分 0.53 低于拒识阈值 0.55 —— 画面处于'看不清但也不算完全遮挡'的边界态，系统不硬给结论。
+  OK   A11 场景粗分类有结果
+  OK   A12 场景标签在粗类别集合内 | normal
+  OK   A13 ★ 场景结果不含任何位置/经纬度字段 | ['task', 'task_name', 'model', 'requested_model', 'fallback_reason', 'labels', 'label', 'label_text', 'score', 'score_kind', 'score_note', 'abstained', 'abstain_reason', 'top', 'thresholds', 'evidence_kind', 'input', 'metrics', 'seen', 'uncertain', 'limits', 'explain']
+  OK   A14 ★ 场景结果不含任何人身安全/危险字段
+  OK   A15 场景 limits 明说'不能用于判断精确位置或人身安全' | 场景粗分类只给粗粒度类别，不能用于判断精确位置或人身安全。
+  OK   A16 静态标签 evidence_kind=static_ui_only | static_ui_only
+  OK   A17 ★ 学生模型未就绪 → 回退教师基线 | teacher_baseline_v1
+  OK   A18 回退有说明（备用路径留痕） | 学生候选模型 student_candidate_v1 尚未接入（version=unset），按备用路径回退到教师真实基线
+
+[B] 推理接口（直接上传 JPEG）
+  OK   B1 推理 201 | (201, "{'ok': True, 'inference': {'inference_id': 'vin20261127T012732-bbfff0', 'device_id': 'devB', 'snapshot_id': None, 'task'")
+  OK   B2 拿到 inference_id | vin20261127T012732-bbfff0
+  OK   B3 结构化字段齐全
+  OK   B4 evidence_kind=real_model | real_model
+  OK   B5 counts_as_evidence=True
+  OK   B6 输入指纹 sha256 = 上传字节 sha256
+  OK   B7 带模型版本 | 2026.11.08-baseline
+  OK   B8 top 是列表且第一项是主标签
+  OK   B9 输入图像可取回（证据不丢） | (200, 2201)
+  OK   B10 单条查询 200 | 200
+  OK   B11 单条查询带回同一 id
+  OK   B12 历史列表 200 且带 count | 200
+  OK   B13 模型登记表 200 | 200
+  OK   B14 登记了教师/学生/静态三种模型 | ['teacher_baseline_v1', 'student_candidate_v1', 'static_labels_v1']
+  OK   B15 模型表带阈值说明
+  OK   B16 静态推理 evidence_kind=static_ui_only | static_ui_only
+  OK   B17 静态推理 counts_as_evidence=False
+  OK   B18 缺 snapshot_id → 400 | 400
+  OK   B19 不存在的快照 → 404 | 404
+  OK   B20 未知任务 → 400 | 400
+  OK   B21 坏 JPEG → 400 | 400
+
+[C] 快照联动推理（输入=那次采集的真实证据）
+  OK   C1 快照登记 202 | (202, "{'ok': True, 'server_time_utc': '2026-11-27T01:27:32.729Z', 'snapshot': {'snapshot_id': 'snp_2026112")
+  OK   C2 快照采集完成 ok | ok
+  OK   C3 从快照推理 201 | (201, "{'ok': True, 'inference': {'inference_id': 'vin20261127T012732-8e7500', 'device_id': 'devSnap', 'sna")
+  OK   C4 记录了 snapshot_id 关联
+  OK   C5 推理输入 sha256 = 快照 sha256 | ('6a4f38af28efc60562987427dda69980ac2514b86830fc4e8d79dde004c9d853', '6a4f38af28efc60562987427dda69980ac2514b86830fc4e8d79dde004c9d853')
+
+[D] 人工纠正与三者对应
+  OK   D1 confirm 反馈 200 | 200
+  OK   D2 confirm 判定为 confirmed | confirmed
+  OK   D3 先造一条高分可用样例 | usable
+  OK   D4 correct 反馈 200 | 200
+  OK   D5 ★ 判为误判 misjudged | misjudged
+  OK   D6 反馈里带上模型原标签与分数
+  OK   D7 反馈 changed=1
+  OK   D8 ★ 越界标签 → 400 | 400
+  OK   D9 越界动作 → 400 | 400
+  OK   D10 未知推理 → 404 | 404
+
+[E] 重新采集
+  OK   E1 有帧流 → 重新采集 202 | (202, "{'ok': True, 'original_inference': 'vin20261127T012732-16ea09', 'recapture_snapshot': {'snapshot_id': 'snp_20261127T0127")
+  OK   E2 带回新的重新采集快照 | {'snapshot_id': 'snp_20261127T012732-a96633', 'device_id': 'devR', 'state': 'pending', 'trigger_kind': 'vision_recapture', 'source': 'live', 'is_replay': False, 'simulated': False, 'counts_as_live': False, 'mode': 'qvga', 'requested_by': 'ui', 'reason': '重新采集（源自推理 vin20261127T012732-16ea09）', 'requested_at_utc': '2026-11-27T01:27:32.973Z', 'requested_seq': 1, 'baseline_seq': None, 'requested_frame_no': 3, 'delivered_at_utc': None, 'begin_at_utc': None, 'captured_at_utc': None, 'captured_is_est': False, 'received_at_utc': None, 'width': None, 'height': None, 'byte_len': None, 'sha256': None, 'filename': None, 'device_uptime_ms': None, 'upload_ms': None, 'rx_ms': None, 'quality_verdict': None, 'quality_note': None, 'latency_capture_ms': None, 'latency_total_ms': None, 'error_code': None, 'error_message': None, 'late_at_utc': None, 'late_sha256': None, 'late_byte_len': None, 'late_filename': None, 'stale_rejects': 0, 'replay_of_photo_id': None, 'image_pruned': False, 'version': 0, 'note': None, 'quality': None, 'has_image': False, 'image_url': None, 'late_image_url': None, 'explain': '已登记这次请求，正在等设备上传下一帧——请求会随那一帧的响应下发（设备在线时通常 <500ms）。此刻还没有任何画面属于这次请求。'}
+  OK   E3 无帧流 → 重新采集 409（如实失败） | 409
+
+[F] 汇总：真实/模拟/回放/静态分开 + 高分误判 vs 正常样例
+  OK   F1 汇总 200 | 200
+  OK   F2 含字段 by_task | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 by_label | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 abstained | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 low_score | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 evidence | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 feedback | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F2 含字段 comparison | ['ok', 'device_id', 'server_time_utc', 'total', 'by_task', 'by_label', 'abstained', 'low_score', 'evidence', 'feedback', 'comparison', 'thresholds', 'note']
+  OK   F3 真实推理证据计数 ≥ 1 | 5
+  OK   F4 静态标签单独计数（≥1，不混进真实证据） | 1
+  OK   F5 ★ 高分误判 ≥ 1（D4 那条） | 1
+  OK   F6 高分正常样例 ≥ 1（D1 那条） | 1
+  OK   F7 汇总明确说明分数不是现实正确率 | 分数是未校准的模型自评分，本汇总不把它换算成任何现实正确率。
+  OK   F8 拒识计数 ≥ 1（A8 上传的边界态）
+
+[G] 主动询问触发（画面不可用 → 主动问'要不要重拍'）
+  OK   G1 遮挡推理 201 | 201
+  OK   G2 ★ 自动创建了主动询问 | {'ask_id': 'ask20261127T012733-4604a2', 'device_id': 'devAsk1', 'inference_id': 'vin20261127T012733-478d5c', 'snapshot_id': None, 'trigger_kind': 'vision_unusable', 'reason': '画面不可用（疑似遮挡）', 'question': '这次没看清现场（画面疑似被遮挡）。要不要重拍一张？', 'status': 'pending', 'priority': 110, 'asked_at_utc': '2026-11-27T01:27:33.121Z', 'answered_at_utc': None, 'answered_by': None, 'recapture_snapshot_id': None, 'cooldown_until_utc': None, 'attempt': 1, 'version': 0, 'is_final': False}
+  OK   G3 询问状态 pending | pending
+  OK   G4 询问触发原因=画面不可用 | vision_unusable
+  OK   G5 问句包含'重拍' | 这次没看清现场（画面疑似被遮挡）。要不要重拍一张？
+  OK   G6 ask_decision 说明已触发 | triggered:vision_unusable
+  OK   G7 ★ 有未处理询问时不重复问
+  OK   G8 决策原因=already_pending | already_pending_ask
+  OK   G9 ★ 画面可用时不主动询问
+  OK   G10 决策原因=not_unusable | not_unusable
+  OK   G11 待处理询问列表 200 | 200
+  OK   G12 单条询问 200
+
+[H] 尊重用户选择：拒绝 → 冷却，冷却期内不反复打扰
+  OK   H1 拒绝 200 | (200, "{'ok': True, 'ask': {'ask_id': 'ask20261127T012733-4604a2', 'device_id': 'devAsk1', 'inference_id': 'vin20261127T012733-")
+  OK   H2 询问状态=declined | declined
+  OK   H3 ★ 写入冷却时间 | 2026-11-27T01:27:35.227Z
+  OK   H4 响应说明不再重拍 | 已按用户选择处理：不再重拍。冷却 2 秒内即使画面再次不可用也不会再询问。
+  OK   H5 ★ 冷却期内不再主动询问
+  OK   H6 决策原因=cooldown | cooldown_until 2026-11-27T01:27:35Z（用户已拒绝/忽略过，冷却期内不再打扰）
+  OK   H7 重复回应 → 409 | 409
+  OK   H8 错误码 ASK_ALREADY_ANSWERED | {'code': 'ASK_ALREADY_ANSWERED', 'message': '这条询问已经处理过（declined），不再重复打扰', 'retryable': False, 'ask': {'ask_id': 'ask20261127T012733-4604a2', 'device_id': 'devAsk1', 'inference_id': 'vin20261127T012733-478d5c', 'snapshot_id': None, 'trigger_kind': 'vision_unusable', 'reason': '画面不可用（疑似遮挡）', 'question': '这次没看清现场（画面疑似被遮挡）。要不要重拍一张？', 'status': 'declined', 'priority': 110, 'asked_at_utc': '2026-11-27T01:27:33.121Z', 'answered_at_utc': '2026-11-27T01:27:33.228Z', 'answered_by': 'user', 'recapture_snapshot_id': None, 'cooldown_until_utc': '2026-11-27T01:27:35.227Z', 'attempt': 1, 'version': 1, 'is_final': True}}
+  OK   H9 冷却到期后可再次询问 | triggered:vision_unusable
+
+[I] 同意重拍：accept → 真的下发一次重新采集
+  OK   I1 造出待处理询问 | {'ask_id': 'ask20261127T012736-a3cef4', 'device_id': 'devAsk2', 'inference_id': 'vin20261127T012736-117d33', 'snapshot_id': None, 'trigger_kind': 'vision_unusable', 'reason': '画面不可用（疑似遮挡）', 'question': '这次没看清现场（画面疑似被遮挡）。要不要重拍一张？', 'status': 'pending', 'priority': 110, 'asked_at_utc': '2026-11-27T01:27:36.560Z', 'answered_at_utc': None, 'answered_by': None, 'recapture_snapshot_id': None, 'cooldown_until_utc': None, 'attempt': 1, 'version': 0, 'is_final': False}
+  OK   I2 同意重拍 200 | (200, "{'ok': True, 'ask': {'ask_id': 'ask20261127T012736-a3cef4', 'device_id': 'devAsk2', 'inference_id': 'vin20261127T012736-")
+  OK   I3 询问状态=accepted
+  OK   I4 ★ 真的下发了重新采集（带回快照 id） | snp_20261127T012736-766b6d
+  OK   I5 询问汇总 200 | 200
+  OK   I6 汇总带冷却秒数 | ['ok', 'device_id', 'total', 'by_status', 'pending', 'cooldown_s', 'note']
+
+[J] 完整任务测试记录 + 问题归因（模型/端侧/交互）
+  OK   J1 记录任务测试 201 | (201, "{'ok': True, 'run': {'run_id': 'vtt20261127T012736-0840c1', 'device_id': 'devAsk2', 'outcome': 'pass")
+  OK   J2 带回 run_id
+  OK   J3 任务测试列表 200 | 200
+  OK   J4 越界问题类别 → 400 | 400
+
+=== 全部通过（102 项断言）===

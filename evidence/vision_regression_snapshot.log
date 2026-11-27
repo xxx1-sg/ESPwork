@@ -1,0 +1,184 @@
+﻿
+[A] 画面质量度量（合成 JPEG，语法合法，走真实解析路径）
+  OK   A1 有明暗的场景可测量
+  OK   A2 宽高解析正确 | (320, 240)
+  OK   A3 平均亮度落在设定区间 | 120.5
+  OK   A4 块间标准差 > 10（说明画面有内容） | 39.09
+  OK   A5 判为可用
+  OK   A6 又暗又平的画面可测量
+  OK   A7 平均亮度 ≈ 18（精确到 0.5） | 18.0
+  OK   A8 标准差 ≈ 0
+  OK   A9 判为疑似遮挡
+  OK   A10 非 JPEG → available=False（不猜）
+  OK   A11 非 JPEG 的判定是 unknown 而不是 usable | ('unknown', '画面质量无法测量（不是 JPEG（缺 SOI））')
+  OK   A12 结构残缺 → available=False | 没有找到扫描数据（SOS）
+  OK   A13 describe_quality 给出人能读懂的句子
+
+[B] 设备没在上传画面 → 明确失败（不是含糊的「没有图」）
+  OK   B1 请求被拒 409 | 409
+  OK   B2 错误码 NO_FRAME_STREAM | {'code': 'NO_FRAME_STREAM', 'message': '该设备当前没有在上传画面，这次请求不可能被送到设备上；已记下一条失败记录（snp_20261127T012745-acbba1）。', 'retryable': True}
+  OK   B3 ★ 仍然留下了一条失败记录（失败也要有明确状态） | snp_20261127T012745-acbba1
+  OK   B4 记录状态=failed | failed
+  OK   B5 counts_as_live=0（没拍到就不许算）
+  OK   B6 explain 说清了原因 | 采集失败：该设备当前没有在上传画面（从未收到过预览帧），请求无法下发给它（本次没有画面）。
+
+[C] 正常一轮：pending → requested → capturing → ok
+  OK   C1 返回 202 | 202
+  OK   C2 初始状态 pending | pending
+  OK   C3 记下了请求时刻
+  OK   C4 记下了请求时的设备帧序号（陈旧判据的基线） | (1, 1)
+  OK   C5 此刻没有任何图像
+  OK   C6 下一帧的响应里带上了 snapshot_id | {'ok': True, 'seq': 2, 'bytes': 2201, 'capture': False, 'new': True, 'snapshot_id': 'snp_20261127T012745-2335bd', 'snapshot_mode': 'qvga'}
+  OK   C7 也带上了 mode | qvga
+  OK   C7b ★ 设备确认之前，每一帧都重复带同一个 id（抗丢包：at-least-once） | snp_20261127T012745-2335bd
+  OK   C8 状态推进到 requested（已下发＝服务端可观测的事实） | requested
+  OK   C9 有 delivered_at_utc
+  OK   C10 设备自报开始取图 200 | 200
+  OK   C11 状态=capturing | capturing
+  OK   C12 有 begin_at_utc
+  OK   C13 上传被接受 200 | 200 {'ok': True, 'accepted': True, 'server_time_utc': '2026-11-27T01:27:46.107Z', 'snapshot': {'snapshot_id': 'snp_20261127T
+  OK   C13b 收尾之后不再重复下发（重发只在未确认期间发生）
+  OK   C14 状态=ok | ok
+  OK   C15 quality_verdict=usable | usable
+  OK   C16 counts_as_live=True（真机 + 本次请求 + 新帧）
+  OK   C17 快门时刻有值
+  OK   C18 快门时刻标为估计值（设备无时钟，只能估）
+  OK   C19 快门时刻早于到达时刻 | ('2026-11-27T01:27:46.067Z', '2026-11-27T01:27:46.107Z')
+  OK   C20 端到端时延是正数 | 150
+  OK   C21 sha256 与实际字节一致
+  OK   C22 explain 里有「采集成功」 | 采集成功：画面在 2026-11-27 01:27:46.067Z（估计值） 拍下，2026-11-27 01:27:46.107Z 到达后端，端到端 150 ms。
+  OK   C23 取图 200 | 200
+  OK   C24 图像字节逐字节一致 | (2201, 2201)
+  OK   C25 响应头带 snapshot id | snp_20261127T012745-2335bd
+  OK   C26 响应头带捕获时刻
+  OK   C27 Cache-Control 禁止缓存
+
+[D] 陈旧帧：请求之前 / 下发那一帧，都不算本次采集
+  OK   D1 请求之前的旧帧 → 400 | 400
+  OK   D2 错误码 SNAPSHOT_STALE_IMAGE | {'code': 'SNAPSHOT_STALE_IMAGE', 'message': '送回来的帧序号(0)不比基准(2)新 —— 这不是请求之后重新取到的画面，不能算作这次采集的结果', 'retryable': False, 'requested_seq': 2, 'got_seq': 0}
+  OK   D3 ★ 状态没有被改写（还是等取图） | requested
+  OK   D4 ★ 把「下发那一帧」原样交回来也被拒（基线抬到了下发序号） | 400
+  OK   D5 提示里写明基准序号 | 送回来的帧序号(2)不比基准(2)新 —— 这不是请求之后重新取到的画面，不能算作这次采集的结果
+  OK   D6 stale_rejects 计数=2 | 2
+  OK   D7 仍然没有图像
+  OK   D8 真正新取的一帧 → 接受 | (200, 'ok')
+
+[E] 后到的图不能覆盖已确认的那一张
+  OK   E1 二次上传 409 | 409
+  OK   E2 错误码 SNAPSHOT_ALREADY_FINAL | {'code': 'SNAPSHOT_ALREADY_FINAL', 'message': '这次请求已经收尾（ok），后到的图像不能覆盖已确认的那一张', 'retryable': False}
+  OK   E3 ★ 记录里的 sha256 一个字都没变
+  OK   E4 状态仍是 ok
+
+[F] 超时 → 终局；之后到的图只记「迟到」
+  OK   F1 到点后状态=timeout | timeout
+  OK   F2 错误码 DEVICE_SLOW（已下发但没回） | DEVICE_SLOW
+  OK   F3 explain 明说不会拿上一次的图冒充 | 采集超时：3 秒内设备没有送回图像，本次没有画面。系统不会把上一次成功的画面当作这次的结果。
+  OK   F4 ★ 超时的请求取图 → 409（不是 404，也不是上一张成功的图） | 409
+  OK   F5 错误码 SNAPSHOT_NO_IMAGE | {'code': 'SNAPSHOT_NO_IMAGE', 'message': '这次请求没有图像可取（state=timeout）。采集超时：3 秒内设备没有送回图像，本次没有画面。系统不会把上一次成功的画面当作这次的结果。', 'retryable': False, 'state': 'timeout', 'snapshot': {'snapshot_id': 'snp_20261127T012746-d9f04b', 'device_id': 'devC', 'state': 'timeout', 'trigger_kind': 'user_request', 'source': 'live', 'is_replay': False, 'simulated': False, 'counts_as_live': False, 'mode': 'qvga', 'requested_by': '127.0.0.1:58129', 'reason': '', 'requested_at_utc': '2026-11-27T01:27:46.374Z', 'requested_seq': 1, 'baseline_seq': 2, 'requested_frame_no': 7, 'delivered_at_utc': '2026-11-27T01:27:46.409Z', 'begin_at_utc': None, 'captured_at_utc': None, 'captured_is_est': False, 'received_at_utc': None, 'width': None, 'height': None, 'byte_len': None, 'sha256': None, 'filename': None, 'device_uptime_ms': None, 'upload_ms': None, 'rx_ms': None, 'quality_verdict': None, 'quality_note': None, 'latency_capture_ms': None, 'latency_total_ms': None, 'error_code': 'DEVICE_SLOW', 'error_message': '请求已下发给设备，但 3 秒内没有送回图像', 'late_at_utc': None, 'late_sha256': None, 'late_byte_len': None, 'late_filename': None, 'stale_rejects': 0, 'replay_of_photo_id': None, 'image_pruned': False, 'version': 2, 'note': None, 'quality': None, 'has_image': False, 'image_url': None, 'late_image_url': None, 'explain': '采集超时：3 秒内设备没有送回图像，本次没有画面。系统不会把上一次成功的画面当作这次的结果。'}}
+  OK   F6 不带任何图像字节 | 1646
+  OK   F7 迟到图像仍然收下（证据不能丢）200 | 200
+  OK   F8 accepted=False / late=True | {'ok': True, 'accepted': False, 'late': True, 'server_time_utc': '2026-11-27T01:27:49.730Z', 'message': '这次请求已经是 timeout 终局；这张图另存为「迟到图像」，不会改写结论，也不计入成功采集。', 'snapshot': {'snapshot_id': 'snp_20261127T012746-d9f04b', 'device_id': 'devC', 'state': 'timeout', 'trigger_kind': 'user_request', 'source': 'live', 'is_replay': False, 'simulated': False, 'counts_as_live': False, 'mode': 'qvga', 'requested_by': '127.0.0.1:58129', 'reason': '', 'requested_at_utc': '2026-11-27T01:27:46.374Z', 'requested_seq': 1, 'baseline_seq': 2, 'requested_frame_no': 7, 'delivered_at_utc': '2026-11-27T01:27:46.409Z', 'begin_at_utc': None, 'captured_at_utc': None, 'captured_is_est': False, 'received_at_utc': None, 'width': None, 'height': None, 'byte_len': None, 'sha256': None, 'filename': None, 'device_uptime_ms': None, 'upload_ms': None, 'rx_ms': None, 'quality_verdict': None, 'quality_note': None, 'latency_capture_ms': None, 'latency_total_ms': None, 'error_code': 'DEVICE_SLOW', 'error_message': '请求已下发给设备，但 3 秒内没有送回图像', 'late_at_utc': '2026-11-27T01:27:49.730Z', 'late_sha256': '6a4f38af28efc60562987427dda69980ac2514b86830fc4e8d79dde004c9d853', 'late_byte_len': 2201, 'late_filename': 'devC/snp_20261127T012746-d9f04b-late.jpg', 'stale_rejects': 0, 'replay_of_photo_id': None, 'image_pruned': False, 'version': 3, 'note': None, 'quality': None, 'has_image': False, 'image_url': None, 'late_image_url': '/api/v1/cam/snapshot/snp_20261127T012746-d9f04b/image?late=1', 'explain': '采集超时：3 秒内设备没有送回图像，本次没有画面。系统不会把上一次成功的画面当作这次的结果。'}}
+  OK   F9 ★ 终局仍然是 timeout（迟到不改结论） | timeout
+  OK   F10 迟到图像单独存档
+  OK   F11 counts_as_live 仍然是 False
+  OK   F12 迟到图像可单独取，且头里标了 late=1 | (200, '1')
+  OK   F13 迟到图像字节与上传一致
+
+[G] 设备明确回报失败
+  OK   G1 回报失败 200 | 200
+  OK   G2 状态=failed | failed
+  OK   G3 错误码原样落库
+  OK   G4 explain 里有原因 | 采集失败：取帧超时（本次没有画面）。
+  OK   G5 没有图像
+
+[H] 用户取消 → cancelled；之后到的图同样只记迟到
+  OK   H1 取消 200 | 200
+  OK   H2 状态=cancelled | cancelled
+  OK   H3 取消之后到的图 → 收下但标迟到 | {'ok': True, 'accepted': False, 'late': True, 'server_time_utc': '2026-11-27T01:27:49.971Z', 'message': '这次请求已经是 cancelled 终局；这张图另存为「迟到图像」，不会改写结论，也不计入成功采集。', 'snapshot': {'snapshot_id': 'snp_20261127T012749-079f32', 'device_id': 'devE', 'state': 'cancelled', 'trigger_kind': 'user_request', 'source': 'live', 'is_replay': False, 'simulated': False, 'counts_as_live': False, 'mode': 'qvga', 'requested_by': '127.0.0.1:61592', 'reason': '', 'requested_at_utc': '2026-11-27T01:27:49.927Z', 'requested_seq': 1, 'baseline_seq': 2, 'requested_frame_no': 11, 'delivered_at_utc': '2026-11-27T01:27:49.947Z', 'begin_at_utc': None, 'captured_at_utc': None, 'captured_is_est': False, 'received_at_utc': None, 'width': None, 'height': None, 'byte_len': None, 'sha256': None, 'filename': None, 'device_uptime_ms': None, 'upload_ms': None, 'rx_ms': None, 'quality_verdict': None, 'quality_note': None, 'latency_capture_ms': None, 'latency_total_ms': None, 'error_code': 'USER_CANCELLED', 'error_message': '用户取消（user_cancel）', 'late_at_utc': '2026-11-27T01:27:49.971Z', 'late_sha256': '6a4f38af28efc60562987427dda69980ac2514b86830fc4e8d79dde004c9d853', 'late_byte_len': 2201, 'late_filename': 'devE/snp_20261127T012749-079f32-late.jpg', 'stale_rejects': 0, 'replay_of_photo_id': None, 'image_pruned': False, 'version': 3, 'note': ' | 取消人: 127.0.0.1:61594', 'quality': None, 'has_image': False, 'image_url': None, 'late_image_url': '/api/v1/cam/snapshot/snp_20261127T012749-079f32/image?late=1', 'explain': '这次请求在 2026-11-27 01:27:49.927Z 已取消，本次没有画面。设备之后若送回了图像，会另存为「迟到图像」并标注，不算这次的结果。'}}
+  OK   H4 终局仍是 cancelled | cancelled
+  OK   H5 对已收尾的请求再取消 → 409 | 409
+
+[I] 镜头遮挡 → occluded（有质量证据，且不算「看到环境」）
+  OK   I1 状态=occluded | occluded
+  OK   I2 quality_verdict=occluded
+  OK   I3 质量数值落在记录里（可复算） | 18.0
+  OK   I4 ★ 仍然 counts_as_live=True（真拍到了，只是画面不可用）
+  OK   I5 explain 说「不算一次成功的环境查看」 | 画面采到了，但质量判定为不可用：画面几乎没有任何明暗变化（块间标准差 0.0 < 3.0），典型表现是镜头被挡住/盖住或对着纯色表面。这不算一次成功的环境查看 —— 请确认镜头没有被遮挡、对着的是要看的场景。
+  OK   I6 ★ 遮挡的图仍然给看（它是证据，不是要藏起来） | 200
+
+[J] 在途去重
+  OK   J1 同一设备并发请求 → 409 | 409
+  OK   J2 错误码 SNAPSHOT_BUSY | {'code': 'SNAPSHOT_BUSY', 'message': '该设备还有一次采集在路上（snp_20261127T012750-16a523，状态 pending），不能并发再发一次', 'retryable': True}
+  OK   J3 回应里带回了在途的那一条
+  OK   J4 取消后在途解除 | 200
+  OK   J5 取消后可以重新发起 | 202
+
+[K] 没有本次图像时，绝不回退到上一张成功的图
+  OK   K1 等待中的请求取图 → 409 | 409
+  OK   K2 返回体里没有图像字节 | b'{"ok'
+  OK   K3 提示是 retryable（还在等，不是永远没有） | True
+  OK   K4 ★ 上一次成功的图仍在历史里（但不会被当成这次的结果） | 1
+
+[M] 汇总口径：四种来源必须分开
+  OK   M1 汇总 200 | 200
+  OK   M2 含字段 live_ok | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M2 含字段 live_occluded | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M2 含字段 simulated | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M2 含字段 replayed | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M2 含字段 last_live_ok | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M2 含字段 by_state | ['ok', 'device_id', 'server_time_utc', 'total', 'live_ok', 'live_occluded', 'simulated', 'replayed']
+  OK   M3 live_ok ≥ 1（devA/devB 各一次） | 2
+  OK   M4 live_occluded ≥ 1（devF） | 1
+  OK   M5 ★ 遮挡单独计数，没有被混进 live_ok | (1, 1)
+  OK   M6 last_live_ok 的状态一定是 ok | ok
+  OK   M7 by_state 里能看到 timeout/failed | {'failed': 2, 'ok': 2, 'timeout': 1, 'cancelled': 2, 'occluded': 1, 'pending': 1}
+
+[N] 回放：原始采集时刻不变，counts_as_live=0，不影响 last_live_ok
+  OK   N1 回放 200 | 200
+  OK   N2 状态=replayed | replayed
+  OK   N3 is_replay=True
+  OK   N4 ★ counts_as_live=False
+  OK   N5 ★ 快门时刻就是原照片的采集时刻（不是「现在」） | ('2026-11-27T01:27:50.212Z', '2026-11-27T01:27:50.212Z')
+  OK   N6 记下了被回放的那张照片
+  OK   N7 explain 明说「不是本次采集」 | 回放：这是 2026-11-27 01:27:50.212Z 采集的历史图像，不是本次采集。它不计入「最近一次成功采集」。
+  OK   N8 回放也有质量度量（同一套算法） | usable
+  OK   N9 ★ 回放不改变「最近一次成功采集」 | ('snp_20261127T012745-2335bd', 'snp_20261127T012745-2335bd')
+  OK   N10 replayed 计数 +1 | (0, 1)
+  OK   N11 live_ok 没有因为回放而增加 | (2, 2)
+
+[L] 保留策略：只删文件、不删记录、尊重最少保留
+  OK   L1 造出 5 条成功快照 | 5
+  OK   L2 dry_run 200 | 200
+  OK   L3 dry_run 报出将清理 3 条 | 3
+  OK   L4 dry_run 不动磁盘、也不报已释放
+  OK   L4b dry_run 报出「如果执行会释放多少」 | 6603
+  OK   L5 真清理 200 | 200
+  OK   L6 清理了 3 条 | 3
+  OK   L7 释放了字节数 | 6603
+  OK   L8 ★ 记录一条都没少（5 条还在） | 5
+  OK   L9 3 条标了 image_pruned | 3
+  OK   L10 被清理的记录 has_image=False 但状态仍是 ok
+  OK   L11 ★ 最近 2 条（保留下限）没有被清理 | [False, False, True, True, True]
+  OK   L12 磁盘上只剩 2 个图 | ['snp_20261127T012750-797784.jpg', 'snp_20261127T012750-e0fbe7.jpg']
+
+[O] 契约与静态页
+  OK   O1 首页 200 | 200
+  OK   O2 页面里有快照区块
+  OK   O3 app.js 里能搜到快照接口
+  OK   O4 列表接口 200 且带 count | 200
+  OK   O5 列表按时间倒序
+  OK   O6 settings 里带上了保留参数 | {'timeout_s': 3.0, 'keep_min': 3, 'retention_days': 7}
+  OK   O7 in_flight 是列表
+
+[P] 令牌与 ID 校验
+  OK   P1 无令牌上传 → 401 | 401
+  OK   P2 不存在的 sid → 404 | 404
+  OK   P3 错误码 SNAPSHOT_NOT_FOUND
+  OK   P4 非法 id 也当不存在，不抛异常 | 404
+  OK   P5 非法 mode → 400 | 400
+  OK   P6 错误码 SNAPSHOT_BAD_MODE
+  OK   P7 非法 trigger → 400 | 400
+  OK   P8 坏 JPEG → 400 | 400
+  OK   P9 缺 sid → 400 | 400
+
+=== 全部通过（150 项断言）===

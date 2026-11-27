@@ -1188,3 +1188,42 @@ body.is-stale .axis-card{ border-style: dashed; }
   .snap-row{ grid-template-columns: 84px 1fr 42px auto; }
   .snap-row-note, .snap-open{ display:none; }
 }
+
+/* ══════════ 第 8/9 周：视觉推理反馈 + 主动询问 ══════════ */
+.vis-block{
+  margin-top:14px; padding:12px 14px; border:1px solid var(--line, #24304a);
+  border-radius:12px; background:rgba(120,140,190,.05);
+  display:flex; flex-direction:column; gap:10px;
+}
+.vis-head{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.vis-title{ font-size:13px; font-weight:660; color:var(--text); }
+.vis-body{ display:grid; grid-template-columns:200px 1fr; gap:12px; align-items:start; }
+.vis-shot{
+  position:relative; width:100%; aspect-ratio:4/3; min-height:120px;
+  border:1px solid var(--line,#24304a); border-radius:10px; overflow:hidden;
+  background:#0b0f18; display:flex; align-items:center; justify-content:center;
+}
+.vis-info{ display:flex; flex-direction:column; gap:6px; min-width:0; }
+.vis-label{ font-size:15px; font-weight:700; color:var(--text); }
+.vis-score{ font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.vis-line{ font-size:11.5px; color:var(--text-2,#c7d0e4); line-height:1.7; }
+.vis-top{ font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.vis-model{ font-size:11px; color:var(--muted); line-height:1.6; word-break:break-word; }
+.vis-limits{ font-size:11px; color:var(--warn,#cf8419); line-height:1.6; }
+.vis-correct{ display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px; }
+.vis-correct select{ max-width:130px; }
+.vis-ask{
+  border:1px solid rgba(207,132,25,.45); background:rgba(207,132,25,.10);
+  border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:8px;
+}
+.vis-ask-q{ font-size:13px; font-weight:640; color:var(--text); }
+.vis-ask-acts{ display:flex; gap:8px; flex-wrap:wrap; }
+.vis-ask-note{ font-size:11px; color:var(--muted); line-height:1.6; }
+.vis-summary{
+  font-size:11.5px; color:var(--muted); line-height:1.7; padding:6px 2px;
+  border-top:1px dashed var(--line,#24304a);
+}
+@media (max-width:860px){
+  .vis-body{ grid-template-columns:1fr; }
+}
+

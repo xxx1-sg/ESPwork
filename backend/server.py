@@ -87,6 +87,21 @@ except ImportError:
     sys.path.insert(0, BASE_DIR)
     import img_quality
 
+# ---- 第 8/9 周：视觉推理结果 → 可理解反馈，并用视觉事件触发主动询问 ----
+#   ★ vision_model 只做"推理"（出结构化结果）；vision_service 负责落库、反馈、
+#     重采集、汇总，以及第 9 周的主动询问/冷却/完整任务测试记录。
+#     两者都只用标准库；真正的"模型"是教师基线（从 JPEG 字节量亮度/纹理）。
+try:
+    import vision_model
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import vision_model
+try:
+    import vision_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import vision_service
+
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
 # 第 5 周：录音与播报音频的落盘目录（与照片目录并列，便于一起备份/取证）
@@ -130,6 +145,12 @@ SNAPSHOT_RETENTION_DAYS = int(os.environ.get("SENSOR_SNAPSHOT_RETENTION_DAYS", "
 # 快照图像落盘目录（与 cam_photos 分开：它们的生命周期与语义都不同）
 SNAPSHOT_DIR = os.environ.get("SENSOR_SNAPSHOT_DIR",
                               os.path.join(BASE_DIR, "data", "snapshots"))
+
+# ---- 第 8/9 周：视觉推理的"输入副本"落盘目录 ----
+#   ★ 每条推理都把当时那张图的字节复制一份到这里，保证"输入—结果—反馈"三者
+#     始终能对上（即便原快照日后被保留策略清理，推理的输入证据仍在）。
+VISION_INFER_DIR = os.environ.get("SENSOR_VISION_INFER_DIR",
+                                  os.path.join(BASE_DIR, "data", "vision_infer"))
 
 # ---- 第 5 周：语音 ----
 # 录音是**二进制 WAV**：16kHz/16bit/mono 约 32KB/秒，40 秒的一句话约 1.28MB。
@@ -542,6 +563,13 @@ def db_init():
     finally:
         conn.close()
     os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+    # 第 8/9 周：视觉推理与主动询问表（同样 IF NOT EXISTS，旧库平滑升级）
+    conn = db_connect()
+    try:
+        vision_service.db_init(conn)
+    finally:
+        conn.close()
+    os.makedirs(VISION_INFER_DIR, exist_ok=True)
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
     conn = db_connect()
     try:
@@ -554,6 +582,7 @@ def db_init():
     print("[snap] 快照目录:", SNAPSHOT_DIR,
           "（超时 %.0fs / 每设备最少保留 %d 张 / 保留 %d 天）"
           % (SNAPSHOT_TIMEOUT_S, SNAPSHOT_KEEP_MIN, SNAPSHOT_RETENTION_DAYS))
+    print("[vision] 视觉推理输入副本目录:", VISION_INFER_DIR)
     print("[voice] 语音记录目录:", VOICE_DIR)
     print("[voice] 语音引擎地址:", voice_pipeline.VOICE_ENGINE_URL)
 
@@ -2878,7 +2907,7 @@ _SNAP_STATES = ("pending", "requested", "capturing", "ok", "occluded",
                 "failed", "timeout", "cancelled", "replayed")
 _SNAP_OPEN = ("pending", "requested", "capturing")          # 还在等设备
 _SNAP_HAVE_IMAGE = ("ok", "occluded", "replayed")           # 有图像可看
-_SNAP_TRIGGERS = ("user_request", "teaching_event", "replay")
+_SNAP_TRIGGERS = ("user_request", "teaching_event", "replay", "vision_recapture")
 _SNAP_MODES = ("qvga", "uxga")
 
 _snap_lock = threading.Lock()
@@ -3704,6 +3733,21 @@ voice_pipeline.bind(
     voice_dir=VOICE_DIR,
 )
 
+# ===========================================================================
+# 第 8/9 周：视觉推理服务绑定
+#   ★ 推理要读"某一次按需快照"的图像，所以注入 snapshot_get；
+#     重新采集 / 主动询问同意重拍，都要走第 7 周同一套快照登记 → 注入 request_snapshot。
+#     这样视觉这层不直接碰 server 内部，也不产生"两份单例"。
+# ===========================================================================
+vision_service.bind(
+    db_path=DB_PATH,
+    snapshot_dir=SNAPSHOT_DIR,
+    vision_dir=VISION_INFER_DIR,
+    snapshot_get=lambda sid: snapshot_get(sid),
+    request_snapshot=lambda payload: snapshot_create(payload),
+    utc_now=utc_now_iso,
+)
+
 
 # ===========================================================================
 # HTTP 层
@@ -3793,6 +3837,11 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_snapshot_upload(remote)
             return
 
+        # ★ 第 8 周：视觉推理也支持"直接上传一张图"（备用路径/探针），body = 原始 JPEG。
+        if path == "/api/v1/vision/infer/upload":
+            self._handle_vision_upload(remote)
+            return
+
         # ★ 第 5 周：语音 turn 的 body 是**原始 WAV 二进制**，同理必须先分流。
         #   格式校验在 voice_pipeline.parse_wav 里做（不在这一层猜）。
         if path == "/api/v1/voice/turn":
@@ -3860,6 +3909,26 @@ class Handler(BaseHTTPRequestHandler):
             handler = lambda: snapshot_cancel(
                 sid, (payload or {}).get("reason") or "user_cancel",
                 (payload or {}).get("requested_by") or remote)
+        # ---- 第 8 周：视觉推理 → 可理解反馈（标签/分数/拒识/模型版本）----
+        elif path == "/api/v1/vision/infer":
+            handler = lambda: vision_service.infer(
+                (payload or {}).get("snapshot_id"),
+                (payload or {}).get("device_id"),
+                (payload or {}).get("task") or vision_model.TASK_USABILITY,
+                (payload or {}).get("model_id"),
+                (payload or {}).get("source"))
+        elif path.startswith("/api/v1/vision/inference/") and path.endswith("/feedback"):
+            iid = path[len("/api/v1/vision/inference/"):-len("/feedback")]
+            handler = lambda: vision_service.add_feedback(iid, payload)
+        elif path.startswith("/api/v1/vision/inference/") and path.endswith("/recapture"):
+            iid = path[len("/api/v1/vision/inference/"):-len("/recapture")]
+            handler = lambda: vision_service.recapture(iid, payload)
+        # ---- 第 9 周：响应一次主动询问（accept / decline / ignore）----
+        elif path.startswith("/api/v1/proactive/ask/") and path.endswith("/respond"):
+            ask_id = path[len("/api/v1/proactive/ask/"):-len("/respond")]
+            handler = lambda: vision_service.respond_ask(ask_id, payload)
+        elif path == "/api/v1/proactive/task_test":
+            handler = lambda: vision_service.record_task_test(payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4123,6 +4192,36 @@ class Handler(BaseHTTPRequestHandler):
         status, resp = snapshot_accept_image(sid, raw, meta, remote)
         self._send_json(status, resp)
 
+    def _handle_vision_upload(self, remote):
+        """POST /api/v1/vision/infer/upload —— body = 原始 JPEG（直接推理，跳过快照链路）。
+
+        参数（query string）：
+            device_id   可选
+            task        image_usability（默认）/ scene_coarse
+            model_id    可选（默认任务对应的教师基线；学生模型未就绪会自动回退）
+            sim=1       协议模拟器自报（★ 这类推理 counts_as_evidence=0）
+        """
+        raw = self._read_raw(CAM_MAX_BODY)
+        if raw is None:
+            return
+        if not _jpeg_looks_valid(raw):
+            self._send_json(HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "不是完整的 JPEG（缺 SOI/EOI）"})
+            return
+        qs = parse_qs(urlparse(self.path).query)
+
+        def q(name, default=None):
+            v = qs.get(name)
+            return v[0] if v else default
+
+        status, resp = vision_service.infer_bytes(
+            q("device_id"), raw,
+            task=q("task") or vision_model.TASK_USABILITY,
+            model_id=q("model_id"),
+            source=q("source") or "upload",
+            simulated=str(q("sim") or "").lower() in ("1", "true", "yes"))
+        self._send_json(status, resp)
+
     def _cam_capture_api(self, payload):
         """网页点「拍照」——只登记请求，真正按快门在设备端。"""
         device_id = (payload or {}).get("device_id")
@@ -4312,6 +4411,46 @@ class Handler(BaseHTTPRequestHandler):
                                        "没有这个快照请求: %s" % sid))
                 return
             self._send_json(HTTPStatus.OK, {"ok": True, "snapshot": rec})
+        # ---- 第 8 周：视觉推理结果反馈 ----
+        #   ★ 顺序要紧：models / inferences / summary 必须排在 inference/<id> 之前。
+        elif path == "/api/v1/vision/models":
+            self._send_json(*vision_service.models_info())
+        elif path == "/api/v1/vision/inferences":
+            self._send_json(*vision_service.list_inferences(
+                q("device_id"), q("task"), q("limit", "20")))
+        elif path == "/api/v1/vision/summary":
+            self._send_json(*vision_service.summary(q("device_id")))
+        elif path.startswith("/api/v1/vision/inference/") and path.endswith("/image"):
+            iid = path[len("/api/v1/vision/inference/"):-len("/image")]
+            rec, full = vision_service.image_path(iid)
+            if rec is None:
+                self._send_json(HTTPStatus.NOT_FOUND,
+                                _error("VISION_INFERENCE_NOT_FOUND", "没有这条推理记录: %s" % iid))
+                return
+            if full is None:
+                self._send_json(HTTPStatus.CONFLICT,
+                                _error("VISION_NO_INPUT_IMAGE", "这条推理没有保存的输入图像"))
+                return
+            with open(full, "rb") as f:
+                data = f.read()
+            self._send_bytes(HTTPStatus.OK, data, "image/jpeg", {
+                "X-Vision-Inference": iid,
+                "Cache-Control": "no-store",
+            })
+        elif path.startswith("/api/v1/vision/inference/"):
+            iid = path[len("/api/v1/vision/inference/"):]
+            self._send_json(*vision_service.get_inference(iid))
+        # ---- 第 9 周：主动询问 ----
+        elif path == "/api/v1/proactive/asks":
+            self._send_json(*vision_service.list_asks(
+                q("device_id"), q("status"), q("limit", "20")))
+        elif path == "/api/v1/proactive/summary":
+            self._send_json(*vision_service.ask_summary(q("device_id")))
+        elif path == "/api/v1/proactive/task_tests":
+            self._send_json(*vision_service.list_task_tests(q("device_id"), q("limit", "20")))
+        elif path.startswith("/api/v1/proactive/ask/"):
+            ask_id = path[len("/api/v1/proactive/ask/"):]
+            self._send_json(*vision_service.get_ask(ask_id))
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -4497,6 +4636,22 @@ def main():
           "回放与模拟 counts_as_live=0")
     print("  保留     : 超时 %.0fs；每设备至少保留 %d 张；%d 天后清理图像文件（记录永久保留）"
           % (SNAPSHOT_TIMEOUT_S, SNAPSHOT_KEEP_MIN, SNAPSHOT_RETENTION_DAYS))
+    print("  ---- 第 8 周：视觉推理 → 可理解反馈 ----")
+    print("  推理     : POST /api/v1/vision/infer           {device_id,snapshot_id,task,model_id}")
+    print("             POST /api/v1/vision/infer/upload   body=JPEG（备用路径/探针）")
+    print("             GET  /api/v1/vision/inference/<id>  单条（标签/分数/拒识/模型版本/两句话）")
+    print("             GET  /api/v1/vision/inferences      历史（真实/模拟/回放/静态分开）")
+    print("             GET  /api/v1/vision/models          模型登记表（教师/学生/静态）")
+    print("             GET  /api/v1/vision/summary         汇总（含高分误判 vs 正常样例对照）")
+    print("  反馈     : POST /api/v1/vision/inference/<id>/feedback  人工纠正 confirm/correct/reject")
+    print("             POST /api/v1/vision/inference/<id>/recapture 低分/未知/误判后重新采集")
+    print("  红线     : 分数是未校准的模型自评分，不换算成正确率；场景粗分类不转位置/人身安全")
+    print("  ---- 第 9 周：用视觉事件触发一次主动询问 ----")
+    print("  询问     : GET  /api/v1/proactive/asks?status=pending  待处理询问")
+    print("             POST /api/v1/proactive/ask/<id>/respond    {action: accept/decline/ignore}")
+    print("             GET  /api/v1/proactive/summary            状态汇总与冷却时间")
+    print("             POST /api/v1/proactive/task_test          记录一次完整任务测试与问题归因")
+    print("  冷却     : 拒绝/忽略/同意后冷却 %d 秒，期内不再重复打扰" % vision_service.ASK_COOLDOWN_S)
     print("=" * 70)
     try:
         srv.serve_forever()
