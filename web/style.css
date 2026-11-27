@@ -1282,3 +1282,11 @@ body.is-stale .axis-card{ border-style: dashed; }
   .state-cols{ grid-template-columns:1fr; }
   .state-layers-body{ grid-template-columns:1fr; }
 }
+
+/* ---- 第 12 周：提醒偏好与用户纠错 ---- */
+.rm-acts{ display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.rm-reminder{ border-color:rgba(207,132,25,.45); background:rgba(207,132,25,.05); }
+.rm-kind .state-item-e{ font-size:11px; }
+#reminderPanel .state-inject{ flex-wrap:wrap; }
+#reminderPanel .rm-acts .mini{ min-width:auto; }
+

@@ -2426,6 +2426,354 @@
   };
 
   // ==========================================================================
+  // 第 12 周：让用户纠错影响后续提醒
+  //   用户说"这次不用提醒"之后：记住这次选择（本轮偏好 / 默认配置），又能恢复默认。
+  //   主动提醒 = 去重（同一事件只提醒一次）→ 偏好（off / 稍后）→ 冷却；
+  //   有限反馈 = 确认 / 纠正 / 忽略 / 稍后 / 恢复默认；全部为显式规则，不做在线训练。
+  //   R-F1 同一事件重放不重复提醒（去重由服务端 event_key 保证，前端不自行判断）；
+  //   R-F2 用户关闭后不继续打扰（忽略/纠错写本轮 off + 冷却，服务端记住）；
+  //   R-F3 能查看并清除本轮偏好（恢复默认）；
+  //   R-F4 保存反馈 ≠ 在线训练/自动学习成功（原样展示后端 disclaimer）。
+  // ==========================================================================
+  const RM = {
+    kinds:      "/api/v1/reminder/kinds",
+    event:      "/api/v1/reminder/event",
+    reminders:  "/api/v1/reminder/reminders",
+    respondBase:"/api/v1/reminder/reminder/",
+    round:      "/api/v1/reminder/round",
+    roundClear: "/api/v1/reminder/round/clear",
+    config:     "/api/v1/reminder/config",
+    versions:   "/api/v1/reminder/config/versions",
+    rollback:   "/api/v1/reminder/config/rollback",
+    compare:    "/api/v1/reminder/compare",
+    summary:    "/api/v1/reminder/summary",
+    feedback:   "/api/v1/reminder/feedback",
+    scan:       "/api/v1/reminder/context_scan",
+  };
+  const rmState = { device: null, kinds: [], summary: null, round: null, config: null,
+                    reminders: [], feedback: [], compare: null };
+
+  const RM_MODE = { on: ["开启", "s-ok"], off: ["关闭", "s-bad"], snooze: ["稍后", "s-warn"] };
+  const RM_ACTION_LABEL = { confirm: "确认", correct: "纠正", ignore: "忽略",
+                            later: "稍后", restore_default: "恢复默认" };
+  const RM_ACTIONS = ["confirm", "correct", "ignore", "later", "restore_default"];
+
+  function rmChip(text, cls) { return `<span class="snap-chip ${cls || "s-idle"}">${esc(text)}</span>`; }
+
+  function rmFillKindSelect() {
+    const sel = $("rmKindSelect");
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = rmState.kinds.map((k) =>
+      `<option value="${esc(k.kind)}">${esc(k.label)}</option>`).join("");
+    if (!sel.value && rmState.kinds.length) sel.value = rmState.kinds[0].kind;
+    if (cur) sel.value = cur;
+  }
+
+  function rmRenderSummary() {
+    const el = $("rmSummary");
+    if (!el) return;
+    const s = rmState.summary || {};
+    const dis = s.disclaimer || "保存反馈只是显式规则调整，不等于在线训练。";
+    el.textContent = `提醒 ${s.total_reminders || 0} 条 · 待处理 ${
+      (s.pending || []).length} 条 · 已抑制打扰 ${s.interaction_delta || 0} 次 · 反馈 ${
+      s.feedback_count || 0} 条 | ${dis}`;
+  }
+
+  function rmRenderPending() {
+    const box = $("rmPending");
+    if (!box) return;
+    const pend = (rmState.reminders || []).filter((r) => r.status === "pending");
+    if (!pend.length) {
+      box.innerHTML = '<div class="cam-empty">没有待处理提醒。可点上方「触发一次提醒」演示。</div>';
+      return;
+    }
+    box.innerHTML = pend.map((r) => `<div class="state-item rm-reminder" data-rid="${esc(r.reminder_id)}">
+      <div class="state-item-h"><b>${esc(r.title || r.kind)}</b> ${rmChip("待处理", "s-warn")}
+        <span class="h2-note">类型 ${esc(r.kind)} · 来源 ${esc(r.source_kind || "")}</span></div>
+      <div class="state-item-v">${esc(r.question || "")}</div>
+      <div class="rm-acts">${RM_ACTIONS.map((a) =>
+        `<button class="mini" type="button" data-rid="${esc(r.reminder_id)}" data-act="${a}">${
+          RM_ACTION_LABEL[a]}</button>`).join("")}</div>
+    </div>`).join("");
+  }
+
+  function rmRenderKinds() {
+    const box = $("rmKinds");
+    if (!box) return;
+    const items = (rmState.round && rmState.round.items) || [];
+    if (!items.length) { box.innerHTML = '<div class="cam-empty">—</div>'; return; }
+    box.innerHTML = items.map((it) => {
+      const e = it.effective || {};
+      const m = RM_MODE[e.mode] || ["?", "s-idle"];
+      const src = (rmState.kinds.find((k) => k.kind === it.kind) || {}).source || "";
+      const scopeTxt = e.scope === "round" ? "本轮设置" : "默认配置";
+      const su = e.snooze_until_utc ? ` · 稍后至 ${esc(e.snooze_until_utc)}` : "";
+      return `<div class="state-item rm-kind">
+        <div class="state-item-h"><b>${esc(it.label || it.kind)}</b> ${rmChip(m[0], m[1])}
+          <span class="h2-note">来源 ${esc(src)}</span></div>
+        <div class="state-item-e">生效模式：${esc(e.mode)} · ${scopeTxt}${su}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function rmRenderFeedback() {
+    const box = $("rmFeedback");
+    if (!box) return;
+    const fb = rmState.feedback || [];
+    if (!fb.length) { box.innerHTML = '<div class="cam-empty">还没有反馈记录。</div>'; return; }
+    box.innerHTML = fb.map((f) => `<div class="state-item">
+      <div class="state-item-h"><b>${esc(RM_ACTION_LABEL[f.action] || f.action)}</b>
+        ${rmChip(f.scope === "default" ? "默认" : "本轮", "s-idle")}</div>
+      <div class="state-item-e">${esc(f.kind)} · ${esc(f.created_at_utc || "")}${
+        f.text ? " · " + esc(f.text) : ""}</div>
+    </div>`).join("");
+  }
+
+  async function rmLoad() {
+    const dev = await stateDeviceId();
+    rmState.device = dev;
+    const chip = $("rmDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    const sumEl = $("rmSummary");
+    if (!dev) { if (sumEl) sumEl.textContent = "请先在顶部选择设备（或打开相机让系统识别到设备）。"; return; }
+    try {
+      const enc = encodeURIComponent(dev);
+      const [k, sum, round, cfg, rem, fb] = await Promise.all([
+        getJSON(RM.kinds),
+        getJSON(RM.summary + "?device_id=" + enc),
+        getJSON(RM.round + "?device_id=" + enc),
+        getJSON(RM.config + "?device_id=" + enc),
+        getJSON(RM.reminders + "?device_id=" + enc + "&limit=20"),
+        getJSON(RM.feedback + "?device_id=" + enc + "&limit=10"),
+      ]);
+      rmState.kinds = (k.body && k.body.kinds) || [];
+      rmState.summary = sum.body || {};
+      rmState.round = round.body || {};
+      rmState.config = cfg.body || {};
+      rmState.reminders = (rem.body && rem.body.reminders) || [];
+      rmState.feedback = (fb.body && fb.body.feedback) || [];
+      rmFillKindSelect();
+      rmRenderSummary();
+      rmRenderPending();
+      rmRenderKinds();
+      rmRenderFeedback();
+    } catch (e) {
+      if (sumEl) sumEl.textContent = "读取提醒偏好失败：" + ((e && e.message) || e);
+      addLog("warn", "读取提醒偏好失败：" + ((e && e.message) || e));
+    }
+  }
+
+  async function rmIngest(replaySame) {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) { addLog("warn", "触发提醒失败：还没有选定设备"); return null; }
+    const kind = $("rmKindSelect") ? $("rmKindSelect").value : "";
+    const key = $("rmEventKey") ? $("rmEventKey").value : "demo-evt-1";
+    try {
+      const { status, body } = await postJSON(RM.event, {
+        device_id: dev, kind: kind, event_key: key, simulated: true,
+      });
+      if (status >= 400 || !body || !body.ok) {
+        throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      }
+      const reason = (body.decision && body.decision.reason) || "";
+      const txt = body.fired
+        ? `已触发提醒（${kind}，事件 ${key}）`
+        : `未重复提醒：${reason}（去重/偏好/冷却生效）`;
+      addLog(body.fired ? "ok" : "info", "提醒事件：" + txt);
+      const hint = $("toolHint"); if (hint) hint.textContent = txt;
+      await rmLoad();
+      return body;
+    } catch (e) {
+      addLog("warn", "触发提醒失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmRespond(rid, action, scope) {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev || !rid || !action) return null;
+    try {
+      const { status, body } = await postJSON(
+        RM.respondBase + encodeURIComponent(rid) + "/respond",
+        { action: action, scope: scope || "round", by: "user" });
+      if (status >= 400 || !body || !body.ok) {
+        throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      }
+      addLog("info", `提醒反馈「${RM_ACTION_LABEL[action] || action}」：${body.note || ""}`);
+      await rmLoad();
+      return body;
+    } catch (e) {
+      addLog("warn", "提醒反馈失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmViewRound() {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    try {
+      const { status, body } = await getJSON(RM.round + "?device_id=" + encodeURIComponent(dev));
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      const el = $("rmRound");
+      const rp = body.round_prefs || {};
+      const keys = Object.keys(rp);
+      if (el) {
+        el.innerHTML = keys.length
+          ? "<b>本轮偏好</b><br>" + keys.map((k) => esc(
+              `${k}: ${rp[k].mode}${rp[k].snooze_until_utc ? "（至 " + rp[k].snooze_until_utc + "）" : ""}`)).join("<br>")
+          : "本轮没有设置任何偏好（全部走默认配置）";
+      }
+      return body;
+    } catch (e) {
+      addLog("warn", "查看本轮偏好失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmClearRound() {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    try {
+      const { status, body } = await postJSON(RM.roundClear, { device_id: dev });
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      addLog("info", "已清除本轮偏好：" + (body.note || ""));
+      const el = $("rmRound"); if (el) el.textContent = body.note || "已清除本轮偏好（恢复默认）";
+      await rmLoad();
+      return body;
+    } catch (e) {
+      addLog("warn", "清除本轮偏好失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmCompare() {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    const kind = $("rmKindSelect") ? $("rmKindSelect").value : "location_stale";
+    const distinct = parseInt(($("rmCmpCount") && $("rmCmpCount").value) || "3", 10) || 3;
+    try {
+      const url = RM.compare + "?device_id=" + encodeURIComponent(dev)
+        + "&kind=" + encodeURIComponent(kind) + "&distinct=" + distinct + "&replays=3";
+      const { status, body } = await getJSON(url);
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      rmState.compare = body;
+      const el = $("rmCompareOut");
+      if (el) {
+        el.innerHTML = `<b>${esc(kind)}</b> · 生效模式 ${esc(body.mode)}<br>`
+          + `修改前：提醒 ${body.before.fired} 次（其中同一事件重复 ${body.before.duplicate_reminders} 次）<br>`
+          + `修改后：提醒 ${body.after.fired} 次（重复 ${body.after.duplicate_reminders} 次，抑制 ${body.after.suppressed} 次）<br>`
+          + `交互增量：少打扰 ${body.interaction_delta} 次`;
+      }
+      return body;
+    } catch (e) {
+      addLog("warn", "前后对照失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmVersions() {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    try {
+      const { status, body } = await getJSON(RM.versions + "?device_id=" + encodeURIComponent(dev));
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      const el = $("rmRound");
+      const vs = body.versions || [];
+      if (el) {
+        el.innerHTML = vs.length
+          ? "<b>配置版本</b><br>" + vs.map((v) => `v${v.version} · ${esc(v.action)} · ${esc(v.reason || "")}`
+              + ` <button class='mini' data-rb='${v.version}'>回退到此版本</button>`).join("<br>")
+          : "还没有配置变更记录。";
+      }
+      return body;
+    } catch (e) {
+      addLog("warn", "查看配置版本失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmRollback(version) {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    try {
+      const { status, body } = await postJSON(RM.rollback, { device_id: dev, version: Number(version) });
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      addLog("info", "已回退配置：" + (body.note || ""));
+      await rmLoad();
+      return body;
+    } catch (e) {
+      addLog("warn", "回退配置失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  async function rmScanCtx() {
+    const dev = rmState.device || await stateDeviceId();
+    if (!dev) return null;
+    try {
+      const { status, body } = await postJSON(RM.scan, { device_id: dev });
+      if (status >= 400 || !body || !body.ok) throw new Error((body && body.error && body.error.message) || ("HTTP " + status));
+      addLog("info", `多源扫描：生成 ${body.events_generated} 个提醒事件，触发 ${body.fired}，抑制 ${body.suppressed}`);
+      const hint = $("toolHint");
+      if (hint) hint.textContent = `多源扫描：触发 ${body.fired} / 抑制 ${body.suppressed}（${
+        (body.multi_source_increment && body.multi_source_increment.sources || []).join("+")}）`;
+      await rmLoad();
+      return body;
+    } catch (e) {
+      addLog("warn", "多源扫描失败：" + ((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  function bindReminderUI() {
+    const btn = $("btnReminder");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const open = togglePanel("reminderPanel", btn);
+      if (open) rmLoad();
+      $("toolHint").textContent = open
+        ? "提醒偏好：记住这次选择，也能恢复默认（显式规则，不是在线训练）"
+        : "提醒偏好已收起";
+    });
+    $("rmClose").addEventListener("click", () => {
+      setPanel("reminderPanel", false);
+      btn.classList.remove("is-on");
+    });
+    $("rmRefresh").addEventListener("click", () => rmLoad());
+    $("rmIngest").addEventListener("click", () => rmIngest(false));
+    $("rmReplaySame").addEventListener("click", () => rmIngest(true));
+    $("rmScanCtx").addEventListener("click", () => rmScanCtx());
+    $("rmViewRound").addEventListener("click", () => rmViewRound());
+    $("rmClearRound").addEventListener("click", () => rmClearRound());
+    $("rmVersions").addEventListener("click", () => rmVersions());
+    $("rmCompare").addEventListener("click", () => rmCompare());
+    $("rmPending").addEventListener("click", (e) => {
+      const el = e && e.target;
+      if (!el || !el.getAttribute) return;
+      const rid = el.getAttribute("data-rid");
+      const act = el.getAttribute("data-act");
+      if (rid && act) rmRespond(rid, act);
+    });
+    $("rmRound").addEventListener("click", (e) => {
+      const el = e && e.target;
+      if (!el || !el.getAttribute) return;
+      const rb = el.getAttribute("data-rb");
+      if (rb) rmRollback(rb);
+    });
+  }
+
+  window.__reminderDebug = {
+    refresh: rmLoad, ingest: rmIngest, respond: rmRespond,
+    viewRound: rmViewRound, clearRound: rmClearRound,
+    versions: rmVersions, rollback: rmRollback, compare: rmCompare,
+    scanContext: rmScanCtx,
+    renderPending: rmRenderPending, renderKinds: rmRenderKinds,
+    state: () => ({ device: rmState.device, kinds: rmState.kinds, summary: rmState.summary,
+                    reminders: rmState.reminders, compare: rmState.compare }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -5482,6 +5830,7 @@
   bindNlUI();
   bindVoiceUI();
   bindStateUI();
+  bindReminderUI();
   renderLogs();
 
   loadDevices();

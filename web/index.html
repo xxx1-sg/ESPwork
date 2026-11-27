@@ -115,6 +115,10 @@
             title="第 10/11 周：定位/运动/网络/画面各来源独立状态与数据年龄；并据此组织可解释的回答与追问">
       <i>▤</i><span>多源状态</span>
     </button>
+    <button id="btnReminder" class="tool" type="button"
+            title="第 12 周：主动提醒的显式偏好——确认/纠正/忽略/稍后/恢复默认，记住这次选择，也能一键撤回（显式规则，不是在线训练）">
+      <i>◔</i><span>提醒偏好</span>
+    </button>
   </div>
   <div id="toolHint" class="tool-hint">就绪</div>
 </section>
@@ -514,6 +518,69 @@
     <summary>三层数据对照（原始观测 → 派生状态 → 交互决策）</summary>
     <div id="stateLayers" class="state-layers-body">—</div>
   </details>
+</section>
+
+<!-- ══════════════════ 第 12 周：让用户纠错影响后续提醒 ══════════════════
+     用户说「这次不用提醒」之后：系统记住这次选择（本轮偏好 / 默认配置），又能恢复默认。
+     主动提醒 = 去重（同一事件只提醒一次）→ 偏好（off/稍后）→ 冷却；
+     有限反馈 = 确认 / 纠正 / 忽略 / 稍后 / 恢复默认。
+     保存反馈 = 显式规则调整，不等于在线训练，也不代表自动学习成功。 -->
+<section id="reminderPanel" class="card drawer hidden">
+  <div class="drawer-head">
+    <h2>提醒偏好与用户纠错<span class="h2-note">第12周：记住这次选择，也能一键恢复默认（显式规则，不是在线训练）</span></h2>
+    <div class="drawer-acts">
+      <span id="rmDeviceChip" class="chip">—</span>
+      <button id="rmRefresh" class="mini" type="button"
+              title="GET /api/v1/reminder/summary + /round + /config：刷新待处理提醒与当前生效模式">刷新</button>
+      <button id="rmClose" class="mini" type="button">收起</button>
+    </div>
+  </div>
+
+  <div class="state-bar">
+    <span id="rmSummary" class="state-summary">—</span>
+  </div>
+
+  <div class="state-inject">
+    <span class="state-inject-label">无硬件演示：注入一条「模拟提醒事件」（source_kind=simulated，不计入真实证据）：</span>
+    <select id="rmKindSelect" class="mini" title="选择提醒类型"></select>
+    <input id="rmEventKey" class="mini state-input" type="text" value="demo-evt-1"
+           placeholder="事件标识；同一标识重放不会重复提醒" />
+    <button id="rmIngest" class="mini mini-primary" type="button">触发一次提醒</button>
+    <button id="rmReplaySame" class="mini" type="button"
+            title="用同一 event_key 再触发一次，验证「同一事件重放不重复提醒」">重放同一事件</button>
+    <button id="rmScanCtx" class="mini" type="button"
+            title="把第11周多源上下文的待确认/冲突项转成受控提醒（多源交互增量）">扫描多源上下文</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>待处理提醒<span class="h2-note">每条可用 确认 / 纠正 / 忽略 / 稍后 / 恢复默认 回应</span></h3>
+  </div>
+  <div id="rmPending" class="state-list">—</div>
+
+  <div class="state-sources-head">
+    <h3>提醒类型与当前生效模式<span class="h2-note">本轮偏好 &gt; 默认配置；本轮偏好可查看 / 清除</span></h3>
+  </div>
+  <div id="rmKinds" class="state-list">—</div>
+
+  <div class="state-ask">
+    <button id="rmViewRound" class="mini" type="button">查看本轮偏好</button>
+    <button id="rmClearRound" class="mini" type="button">清除本轮偏好（恢复默认）</button>
+    <button id="rmVersions" class="mini" type="button">查看配置版本</button>
+  </div>
+  <div id="rmRound" class="state-reply">—</div>
+
+  <div class="state-ask">
+    <span class="state-inject-label">前后对照：同一情形重复出现时，去重+偏好「修改前/后」各提醒多少次：</span>
+    <input id="rmCmpCount" class="mini state-input" type="number" min="1" max="20" value="3"
+           title="不同事件个数（每个都重复出现几次由下方固定为重放）" />
+    <button id="rmCompare" class="mini mini-primary" type="button">算一次前后对照</button>
+  </div>
+  <div id="rmCompareOut" class="state-reply">—</div>
+
+  <div class="state-sources-head">
+    <h3>结构化反馈与配置变更<span class="h2-note">保存反馈=显式规则调整，不等于在线训练/自动学习成功</span></h3>
+  </div>
+  <div id="rmFeedback" class="state-list">—</div>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

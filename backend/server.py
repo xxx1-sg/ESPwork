@@ -114,6 +114,13 @@ try:
 except ImportError:
     sys.path.insert(0, BASE_DIR)
     import context_service
+# ---- 第 12 周：让用户纠错影响后续提醒（去重→偏好→冷却 + 五类反馈 + 配置版本回退）----
+#   ★ 用显式规则记住用户"这次不用提醒/稍后/恢复默认"的选择；保存反馈 ≠ 在线训练。
+try:
+    import reminder_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import reminder_service
 
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
@@ -593,6 +600,12 @@ def db_init():
     conn = db_connect()
     try:
         context_service.db_init(conn)
+    finally:
+        conn.close()
+    # 第 12 周：提醒治理表（reminder_reminders / reminder_events / 偏好 / 配置版本 / 反馈）
+    conn = db_connect()
+    try:
+        reminder_service.db_init(conn)
     finally:
         conn.close()
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
@@ -3786,6 +3799,11 @@ context_service.bind(
     db_path=DB_PATH,
     utc_now=utc_now_iso,
 )
+# 第 12 周：提醒治理服务（多源扫描时内部 import context_service 读上下文）
+reminder_service.bind(
+    db_path=DB_PATH,
+    utc_now=utc_now_iso,
+)
 
 
 # ===========================================================================
@@ -3983,6 +4001,20 @@ class Handler(BaseHTTPRequestHandler):
                 persist=bool((payload or {}).get("persist", True)))
         elif path == "/api/v1/context/answer":
             handler = lambda: context_service.answer_pending(payload)
+        # ---- 第 12 周：让用户纠错影响后续提醒（去重 / 偏好 / 冷却 / 配置版本）----
+        elif path == "/api/v1/reminder/event":
+            handler = lambda: reminder_service.ingest_event(payload)
+        elif path == "/api/v1/reminder/round/clear":
+            handler = lambda: reminder_service.clear_round(payload)
+        elif path == "/api/v1/reminder/config/set":
+            handler = lambda: reminder_service.set_config(payload)
+        elif path == "/api/v1/reminder/config/rollback":
+            handler = lambda: reminder_service.rollback_config(payload)
+        elif path == "/api/v1/reminder/context_scan":
+            handler = lambda: reminder_service.scan_context(payload)
+        elif path.startswith("/api/v1/reminder/reminder/") and path.endswith("/respond"):
+            rid = path[len("/api/v1/reminder/reminder/"):-len("/respond")]
+            handler = lambda: reminder_service.respond_reminder(rid, payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4527,6 +4559,30 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/v1/context":
             self._send_json(*context_service.compute_context(
                 q("device_id"), q("question")))
+        # ---- 第 12 周：提醒治理（去重/偏好/冷却/配置版本/前后对照/多源扫描）----
+        elif path == "/api/v1/reminder/kinds":
+            self._send_json(*reminder_service.kinds_info())
+        elif path == "/api/v1/reminder/reminders":
+            self._send_json(*reminder_service.list_reminders(
+                q("device_id"), q("status"), q("limit", "20")))
+        elif path == "/api/v1/reminder/config/versions":
+            self._send_json(*reminder_service.list_config_versions(
+                q("device_id"), q("limit", "30")))
+        elif path == "/api/v1/reminder/config":
+            self._send_json(*reminder_service.get_config(q("device_id")))
+        elif path == "/api/v1/reminder/round":
+            self._send_json(*reminder_service.get_round(q("device_id")))
+        elif path == "/api/v1/reminder/compare":
+            self._send_json(*reminder_service.compare(
+                q("device_id"), q("kind"), q("distinct", "3"), q("replays", "3")))
+        elif path == "/api/v1/reminder/summary":
+            self._send_json(*reminder_service.summary(q("device_id")))
+        elif path == "/api/v1/reminder/feedback":
+            self._send_json(*reminder_service.list_feedback(
+                q("device_id"), q("limit", "30")))
+        elif path.startswith("/api/v1/reminder/reminder/"):
+            rid = path[len("/api/v1/reminder/reminder/"):]
+            self._send_json(*reminder_service.get_reminder(rid))
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -4743,6 +4799,16 @@ def main():
     print("             GET  /api/v1/context/snapshots | /conflicts 上下文快照 / 冲突样例")
     print("             GET  /api/v1/context/rules                 规则清单与规则版本")
     print("  红线     : 遮挡≠危险；陈旧坐标≠当前位置；模型推断≠观测；无法确认保持待确认")
+    print("  ---- 第 12 周：让用户纠错影响后续提醒 ----")
+    print("  提醒事件 : POST /api/v1/reminder/event            {device_id,kind,event_key} 去重→偏好→冷却")
+    print("  用户反馈 : POST /api/v1/reminder/reminder/<id>/respond  {action: confirm/correct/ignore/later/restore_default}")
+    print("  本轮偏好 : GET  /api/v1/reminder/round | POST /round/clear  查看 / 清除本轮偏好（恢复默认）")
+    print("  默认配置 : GET/POST /api/v1/reminder/config[/set|/rollback|/versions] 版本化 + 可回退")
+    print("  前后对照 : GET  /api/v1/reminder/compare?device_id=&kind=&distinct=&replays=  重复提醒次数/任务结果")
+    print("  多源扫描 : POST /api/v1/reminder/context_scan     第11周上下文 → 受控提醒（多源交互增量）")
+    print("  红线     : 同一事件重放不重复提醒；关闭后不继续打扰；保存反馈≠在线训练/自动学习成功")
+    print("  冷却     : 忽略/纠正后冷却 %d 秒；稍后默认 %d 秒（均可环境变量覆盖）"
+          % (reminder_service.COOLDOWN_S, reminder_service.SNOOZE_S))
     print("=" * 70)
     try:
         srv.serve_forever()
