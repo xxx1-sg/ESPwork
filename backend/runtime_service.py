@@ -79,7 +79,7 @@ _LOCK = threading.Lock()
 _CFG = {
     "db_path": None,
     "utc_now": None,
-    "edge_url": "http://127.0.0.1:8014",
+    "edge_url": "http://127.0.0.1:8025",
     "edge_timeout": 10.0,
     "snapshot_get": None,
     "snapshot_dir": None,
@@ -289,9 +289,9 @@ def set_connectivity(payload):
 # 目标端运行包（近端边缘主机）调用
 # ===========================================================================
 def _edge_parts():
-    u = urlparse(_CFG.get("edge_url") or "http://127.0.0.1:8014")
+    u = urlparse(_CFG.get("edge_url") or "http://127.0.0.1:8025")
     host = u.hostname or "127.0.0.1"
-    port = u.port or 8014
+    port = u.port or 8025
     base = "http://%s:%d" % (host, port)
     return host, port, base
 

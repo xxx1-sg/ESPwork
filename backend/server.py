@@ -185,7 +185,7 @@ VISION_INFER_DIR = os.environ.get("SENSOR_VISION_INFER_DIR",
 RUNTIME_INFER_DIR = os.environ.get("SENSOR_RUNTIME_INFER_DIR",
                                    os.path.join(BASE_DIR, "data", "runtime_infer"))
 #   目标端运行包地址（默认本机回环；断外网不影响回环，因此本地推理仍可用）。
-RUNTIME_EDGE_URL = os.environ.get("RUNTIME_EDGE_URL", "http://127.0.0.1:8014")
+RUNTIME_EDGE_URL = os.environ.get("RUNTIME_EDGE_URL", "http://127.0.0.1:8025")
 
 # ---- 第 5 周：语音 ----
 # 录音是**二进制 WAV**：16kHz/16bit/mono 约 32KB/秒，40 秒的一句话约 1.28MB。

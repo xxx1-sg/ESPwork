@@ -43,6 +43,9 @@ function makeElement(id) {
     },
     addEventListener: () => {},
     getContext: () => ctx,
+    setAttribute: (k, v) => { el["_attr_" + k] = String(v); },
+    getAttribute: (k) => (("_attr_" + k) in el ? el["_attr_" + k] : null),
+    removeAttribute: (k) => { delete el["_attr_" + k]; },
     _classes: classes,
     _writes: 0,      // textContent 被写入的次数（用来验证"不是每帧都写 DOM"）
     _cwReads: 0,     // clientWidth 被读取的次数（读它会让浏览器重算布局）
@@ -66,7 +69,7 @@ const ctx = new Proxy({}, {
 global.document = {
   getElementById: (id) => els[id] || (els[id] = makeElement(id)),
   body: { classList: { add: () => {}, remove: () => {}, contains: () => false } },
-  hidden: false,
+  addEventListener: () => {}, activeElement: null, hidden: false,
 };
 global.window = { devicePixelRatio: 1, addEventListener: () => {} };
 global.location = { search: "", origin: "http://127.0.0.1:8000" };

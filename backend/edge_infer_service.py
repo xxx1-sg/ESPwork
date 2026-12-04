@@ -27,7 +27,9 @@
 运行
 ---------------------------------------------------------------------------
     D:\\ESP\\.venv\\Scripts\\python.exe D:\\ESP\\backend\\edge_infer_service.py
-默认监听 127.0.0.1:8014（可用 EDGE_INFER_HOST / EDGE_INFER_PORT 覆盖）。
+默认监听 127.0.0.1:8025（可用 EDGE_INFER_HOST / EDGE_INFER_PORT 覆盖）。
+★ 端口特意避开 8014：那是 selftest_vision.py / selftest_voice.py 自检服务器使用的端口，
+  避免"运行包常驻"与"跑视觉/语音自检"互相抢占。
 """
 
 import json
@@ -52,7 +54,7 @@ except ImportError:                                   # pragma: no cover
 
 
 HOST = os.environ.get("EDGE_INFER_HOST", "127.0.0.1")
-PORT = int(os.environ.get("EDGE_INFER_PORT", "8014"))
+PORT = int(os.environ.get("EDGE_INFER_PORT", "8025"))
 
 SERVICE_ID = "edge_infer_service_v1"
 RUNTIME_LOCATION = "near_end_edge_host"

@@ -50,6 +50,9 @@ function makeElement(id) {
     },
     addEventListener: (ev, fn) => { (el._listeners[ev] = el._listeners[ev] || []).push(fn); },
     getContext: () => ctx,
+    setAttribute: (k, v) => { el["_attr_" + k] = String(v); },
+    getAttribute: (k) => (("_attr_" + k) in el ? el["_attr_" + k] : null),
+    removeAttribute: (k) => { delete el["_attr_" + k]; },
     _classes: classes,
     querySelector: () => makeElement(id + "-child"),
     querySelectorAll: () => [],
@@ -74,7 +77,7 @@ const ctx = new Proxy({}, {
 global.document = {
   getElementById: (id) => els[id] || (els[id] = makeElement(id)),
   body: { classList: { add: () => {}, remove: () => {}, contains: () => false } },
-  hidden: false,
+  addEventListener: () => {}, activeElement: null, hidden: false,
 };
 global.window = { devicePixelRatio: 1, addEventListener: () => {} };
 global.location = { search: "", origin: "http://127.0.0.1:8000" };
