@@ -141,6 +141,24 @@ try:
 except ImportError:
     sys.path.insert(0, BASE_DIR)
     import anomaly_service
+# ---- 第 16 周：用任务与运行数据检验体验（任务记录 + 指标 + 前后对照）----
+try:
+    import ux_test_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import ux_test_service
+# ---- 第 17 周：完成改进与个人项目迁移 ----
+try:
+    import migration_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import migration_service
+# ---- 第 18 周：现场验收与联合复盘 ----
+try:
+    import acceptance_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import acceptance_service
 
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
@@ -654,6 +672,13 @@ def db_init():
         anomaly_service.db_init(conn)
     finally:
         conn.close()
+    # 第 16/17/18 周：体验测试 / 个人迁移 / 现场验收
+    for _svc in (ux_test_service, migration_service, acceptance_service):
+        conn = db_connect()
+        try:
+            _svc.db_init(conn)
+        finally:
+            conn.close()
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
     conn = db_connect()
     try:
@@ -3919,6 +3944,10 @@ runtime_service.bind(
 delivery_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
 # 第 15 周：异常分类与序列联调记录（只注入 db_path / utc_now）
 anomaly_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
+# 第 16/17/18 周：体验测试 / 个人迁移 / 现场验收
+ux_test_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
+migration_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
+acceptance_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
 
 
 # ===========================================================================
@@ -4160,6 +4189,23 @@ class Handler(BaseHTTPRequestHandler):
             handler = lambda: anomaly_service.record_event(payload)
         elif path == "/api/v1/anomaly/sequence":
             handler = lambda: anomaly_service.record_run(payload)
+        # ---- 第 16 周：体验测试任务记录 ----
+        elif path == "/api/v1/ux/task":
+            handler = lambda: ux_test_service.record_task(payload)
+        # ---- 第 17 周：个人迁移项 / 核验 / 回归 ----
+        elif path == "/api/v1/migration/item":
+            handler = lambda: migration_service.upsert_item(payload)
+        elif path == "/api/v1/migration/verify":
+            handler = lambda: migration_service.verify(payload)
+        elif path == "/api/v1/migration/regression":
+            handler = lambda: migration_service.record_regression(payload)
+        # ---- 第 18 周：现场验收项 / 定稿 / 复盘 ----
+        elif path == "/api/v1/acceptance/check":
+            handler = lambda: acceptance_service.record_check(payload)
+        elif path == "/api/v1/acceptance/finalize":
+            handler = lambda: acceptance_service.finalize(payload)
+        elif path == "/api/v1/acceptance/retro":
+            handler = lambda: acceptance_service.add_retro(payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4797,6 +4843,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(*anomaly_service.list_runs(q("limit", "20")))
         elif path == "/api/v1/anomaly/guide":
             self._send_json(*anomaly_service.guide())
+        # ---- 第 16 周：体验测试任务 / 指标 / 汇总 / 对照 / 问题表 ----
+        elif path == "/api/v1/ux/tasks":
+            self._send_json(*ux_test_service.list_tasks(
+                q("device_id"), q("round"), q("limit", "100")))
+        elif path == "/api/v1/ux/metrics":
+            self._send_json(*ux_test_service.metrics(q("device_id"), q("round", "2")))
+        elif path == "/api/v1/ux/summary":
+            self._send_json(*ux_test_service.summary(q("device_id")))
+        elif path == "/api/v1/ux/compare":
+            self._send_json(*ux_test_service.compare(q("device_id")))
+        elif path == "/api/v1/ux/issues":
+            self._send_json(*ux_test_service.issues(q("device_id")))
+        # ---- 第 17 周：个人迁移项 / 汇总 ----
+        elif path == "/api/v1/migration/items":
+            self._send_json(*migration_service.list_items(q("device_id")))
+        elif path == "/api/v1/migration/summary":
+            self._send_json(*migration_service.summary(q("device_id")))
+        # ---- 第 18 周：验收清单 / 汇总 / 复盘 ----
+        elif path == "/api/v1/acceptance/checks":
+            self._send_json(*acceptance_service.list_checks(q("device_id"), q("limit", "200")))
+        elif path == "/api/v1/acceptance/summary":
+            self._send_json(*acceptance_service.summary(q("device_id")))
+        elif path == "/api/v1/acceptance/retro":
+            self._send_json(*acceptance_service.list_retro(q("device_id")))
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -5046,6 +5116,16 @@ def main():
     print("  序列联调 : POST /api/v1/anomaly/sequence {title,cases,residual}  异常序列测试记录")
     print("  汇总查询 : GET  /api/v1/anomaly/events|summary|runs|guide")
     print("  红线     : 同事件重复不重复提醒；取消/过期任务不复活；任何异常可归因到具体环节")
+    print("  ---- 第 16 周：用任务与运行数据检验体验 ----")
+    print("  任务记录 : POST /api/v1/ux/task   {device_id,round,task_type,success,duration_ms,...}")
+    print("  指标/对照: GET  /api/v1/ux/metrics|summary|compare|issues|tasks")
+    print("  红线     : 保留失败尝试与样本数；满意≠成功证据；同伴测试不外推")
+    print("  ---- 第 17 周：完成改进与个人项目迁移 ----")
+    print("  迁移项   : POST /api/v1/migration/item|verify|regression ; GET /migration/items|summary")
+    print("  红线     : 只要求一个可运行模块；个人须能解释输入/状态/输出/失败并完成小修改")
+    print("  ---- 第 18 周：现场验收与联合复盘 ----")
+    print("  验收项   : POST /api/v1/acceptance/check|finalize|retro ; GET /acceptance/summary|checks|retro")
+    print("  红线     : 只有视频/模拟不认定实物或模型能力；未完成能力必须如实列出")
     print("=" * 70)
     try:
         srv.serve_forever()

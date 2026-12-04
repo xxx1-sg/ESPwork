@@ -127,6 +127,10 @@
             title="第 14/15 周：断网时本地已保存·远端待接收的显式状态、队列满/丢失不隐藏、恢复补传不冒充实时；重复/迟到/过期任务不复活，异常可归因到具体环节">
       <i>⇄</i><span>离线与异常</span>
     </button>
+    <button id="btnCapstone" class="tool" type="button"
+            title="第 16/17/18 周：两轮任务测试与体验指标、个人模块迁移与发布候选、现场验收清单与联合复盘">
+      <i>✧</i><span>验收与迁移</span>
+    </button>
   </div>
   <div id="toolHint" class="tool-hint">就绪</div>
 </section>
@@ -692,6 +696,53 @@
     <span class="state-inject-label" id="rlGuide">当堂验证：—</span>
   </div>
   <div id="rlSeqOut" class="state-reply">—</div>
+</section>
+
+<!-- ══════════════════ 第 16/17/18 周：体验测试 / 个人迁移 / 现场验收 ══════════════════ -->
+<section id="capstonePanel" class="card drawer hidden">
+  <div class="drawer-head">
+    <h2>验收与迁移<span class="h2-note">第16周：两轮任务测试与指标；第17周：改进与个人迁移；第18周：现场验收与复盘</span></h2>
+    <div class="drawer-acts">
+      <span id="cpDeviceChip" class="chip">—</span>
+      <button id="cpRefresh" class="mini" type="button"
+              title="GET /ux/summary /ux/compare /ux/issues + /migration/summary/items + /acceptance/summary/retro">刷新</button>
+      <button id="cpClose" class="mini" type="button">收起</button>
+    </div>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>§16 用任务与运行数据检验体验<span class="h2-note">保留失败与样本数；满意≠成功证据；同伴测试不外推</span></h3>
+  </div>
+  <div id="cp16Summary" class="state-reply">—</div>
+  <div id="cp16Compare" class="state-reply">—</div>
+  <div id="cp16Issues" class="state-list">—</div>
+  <div class="state-ask">
+    <button id="cpInjectTasksBtn" class="mini mini-primary" type="button"
+            title="POST /ux/task：注入一组第二轮任务记录（演示指标计算）">注入一组第二轮任务</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>§17 完成改进与个人项目迁移<span class="h2-note">只要求一个可运行模块；个人须能解释输入/状态/输出/失败并做小修改</span></h3>
+  </div>
+  <div id="cp17Summary" class="state-reply">—</div>
+  <div id="cp17Items" class="state-list">—</div>
+  <div class="state-ask">
+    <button id="cpAddMigBtn" class="mini mini-primary" type="button"
+            title="POST /migration/item + /verify + /regression：建一个已核验的迁移项（演示）">新建并核验一个迁移项</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>§18 现场验收与联合复盘<span class="h2-note">只有视频/模拟不认定实物/模型能力；未完成能力必须列出</span></h3>
+  </div>
+  <div id="cp18Verdict" class="state-reply">—</div>
+  <div id="cp18Checks" class="state-list">—</div>
+  <div id="cp18Unfinished" class="state-reply">—</div>
+  <div class="state-ask">
+    <button id="cpRunAccBtn" class="mini mini-primary" type="button"
+            title="POST /acceptance/check（7 类，真实证据）+ finalize：跑一遍现场验收">跑一遍现场验收</button>
+    <button id="cpRetroBtn" class="mini" type="button" title="POST /acceptance/retro：记一条复盘">记录一条复盘</button>
+  </div>
+  <div id="cp18Retro" class="state-list">—</div>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

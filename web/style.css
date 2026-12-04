@@ -1315,3 +1315,8 @@ body.is-stale .axis-card{ border-style: dashed; }
 #reliabilityPanel .state-inject{ flex-wrap:wrap; }
 .rl-anom{ border-left:3px solid var(--bad); background:rgba(224,67,67,.05); }
 #rlUnits .state-item, #rlAnEvents .state-item, #rlRules .state-item{ border-left:3px solid var(--primary-line); }
+
+/* ===== 第 16/17/18 周：验收与迁移 ===== */
+#capstonePanel .state-bar{ flex-wrap:wrap; gap:8px; }
+#capstonePanel .state-ask{ flex-wrap:wrap; }
+#cp17Items .state-item, #cp18Checks .state-item, #cp16Issues .state-item{ border-left:3px solid var(--primary-line); }

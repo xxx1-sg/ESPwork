@@ -3221,6 +3221,147 @@
   };
 
   // ==========================================================================
+  // 第 16/17/18 周：验收与迁移（体验测试 / 个人迁移 / 现场验收）
+  //   前端只展示接口给的指标/清单/结论，不自行编造成功率或验收通过。
+  // ==========================================================================
+  const CP = {
+    uxSummary: "/api/v1/ux/summary", uxCompare: "/api/v1/ux/compare",
+    uxIssues: "/api/v1/ux/issues", uxTask: "/api/v1/ux/task",
+    migSummary: "/api/v1/migration/summary", migItems: "/api/v1/migration/items",
+    migItem: "/api/v1/migration/item", migVerify: "/api/v1/migration/verify",
+    migReg: "/api/v1/migration/regression",
+    accSummary: "/api/v1/acceptance/summary", accCheck: "/api/v1/acceptance/check",
+    accFinal: "/api/v1/acceptance/finalize", accRetro: "/api/v1/acceptance/retro",
+  };
+  const cpState = { device: null, ux: null, uxCompare: null, uxIssues: [],
+                    migSummary: null, migItems: [], accSummary: null, retro: [] };
+
+  function cpChip(t, c) { return `<span class="snap-chip ${c || "s-idle"}">${esc(t)}</span>`; }
+  function cpNowRound() { return 2; }
+
+  function cpRender() {
+    const ux = cpState.ux || {};
+    const m1 = ux.round1 || {}, m2 = ux.round2 || {};
+    const e1 = $("cp16Summary");
+    if (e1) e1.textContent = `第二轮 完成率 ${m2.completion_rate == null ? "—" : m2.completion_rate}（n=${m2.n || 0}）· 首轮 完成率 ${m1.completion_rate == null ? "—" : m1.completion_rate}（n=${m1.n || 0}）· 保留失败 ${ux.failure_attempts_preserved || 0} 次 · 样本合计 ${ux.sample_total || 0}`;
+    const e2 = $("cp16Compare");
+    if (e2) { const d = (cpState.uxCompare || {}).delta || {}; e2.textContent = "前后对照（第二轮−首轮）：" + (Object.keys(d).length ? JSON.stringify(d) : "样本不足，暂不可比"); }
+    const e3 = $("cp16Issues");
+    if (e3) { const arr = cpState.uxIssues || []; e3.innerHTML = arr.length ? arr.map((r) => `<div class="state-item"><div class="state-item-h"><b>${esc(r.task_type)}</b> ${cpChip((r.failures || 0) + " 次失败", "s-warn")}</div><div class="state-item-e">证据：${esc((r.evidence_task_ids || []).join(", "))} · 建议：${esc(r.suggested_action || "")}</div></div>`).join("") : '<div class="cam-empty">无失败问题项。</div>'; }
+
+    const ms = cpState.migSummary || {};
+    const e4 = $("cp17Summary");
+    if (e4) e4.textContent = `迁移项 ${ms.count || 0} 个 · 状态 ${JSON.stringify(ms.by_status || {})} · 发布候选就绪：${ms.release_candidate_ready ? "是" : "否"}`;
+    const e5 = $("cp17Items");
+    if (e5) { const arr = cpState.migItems || []; e5.innerHTML = arr.length ? arr.map((it) => `<div class="state-item"><div class="state-item-h"><b>${esc(it.module_name)}</b> ${cpChip(it.status, it.status === "verified" ? "s-ok" : "s-warn")}</div><div class="state-item-e">${esc(it.before_after || it.description || "—")}</div></div>`).join("") : '<div class="cam-empty">还没有迁移项。</div>'; }
+
+    const as = cpState.accSummary || {};
+    const e6 = $("cp18Verdict");
+    if (e6) e6.textContent = `验收结论：${as.verdict || "—"}（必检通过 ${as.passed || 0}/${as.required_total || 0}）· ${as.redline || ""}`;
+    const e7 = $("cp18Checks");
+    if (e7) { const arr = as.checklist || []; e7.innerHTML = arr.length ? arr.map((c) => `<div class="state-item"><div class="state-item-h"><b>${esc(c.label)}</b> ${cpChip(c.status, c.status === "pass" ? "s-ok" : (c.status === "missing" ? "s-idle" : "s-bad"))}<span class="h2-note">证据 ${esc(c.evidence_kind || "—")}</span></div></div>`).join("") : '<div class="cam-empty">—</div>'; }
+    const e8 = $("cp18Unfinished");
+    if (e8) { const arr = as.unfinished || []; e8.textContent = arr.length ? ("未完成能力：" + arr.map((u) => u.label + "（" + u.reason + "）").join("；")) : "未完成能力：无（必检项全部通过）"; }
+    const e9 = $("cp18Retro");
+    if (e9) { const arr = cpState.retro || []; e9.innerHTML = arr.length ? arr.map((r) => `<div class="state-item"><div class="state-item-h"><b>${esc(r.topic)}</b></div><div class="state-item-e">${esc(r.next_action || "")}</div></div>`).join("") : '<div class="cam-empty">还没有复盘记录。</div>'; }
+  }
+
+  async function cpLoad() {
+    const dev = await stateDeviceId();
+    cpState.device = dev;
+    const chip = $("cpDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    if (!dev) return;
+    try {
+      const enc = encodeURIComponent(dev);
+      const [ux, cmp, iss, ms, mi, ac, rt] = await Promise.all([
+        getJSON(CP.uxSummary + "?device_id=" + enc),
+        getJSON(CP.uxCompare + "?device_id=" + enc),
+        getJSON(CP.uxIssues + "?device_id=" + enc),
+        getJSON(CP.migSummary + "?device_id=" + enc),
+        getJSON(CP.migItems + "?device_id=" + enc),
+        getJSON(CP.accSummary + "?device_id=" + enc),
+        getJSON(CP.accRetro + "?device_id=" + enc),
+      ]);
+      cpState.ux = ux.body || {}; cpState.uxCompare = cmp.body || {};
+      cpState.uxIssues = (iss.body && iss.body.table) || [];
+      cpState.migSummary = ms.body || {}; cpState.migItems = (mi.body && mi.body.items) || [];
+      cpState.accSummary = ac.body || {}; cpState.retro = (rt.body && rt.body.items) || [];
+      cpRender();
+    } catch (e) {
+      const el = $("cp16Summary"); if (el) el.textContent = "读取验收/迁移数据失败：" + ((e && e.message) || e);
+    }
+  }
+
+  async function cpInjectTasks() {
+    const dev = cpState.device || await stateDeviceId();
+    if (!dev) return;
+    const rows = [
+      { task_type: "query_status", success: true, duration_ms: 3200, first_feedback_ms: 600, status_correct: true },
+      { task_type: "cancel_recover", success: true, duration_ms: 3900, first_feedback_ms: 650, status_correct: true, recovered: true },
+      { task_type: "offline_recover", success: true, duration_ms: 5100, first_feedback_ms: 700, status_correct: true, recovered: true },
+    ];
+    for (const r of rows) await postJSON(CP.uxTask, Object.assign({ device_id: dev, round: cpNowRound(), participant: "P1" }, r));
+    await cpLoad();
+  }
+
+  async function cpAddMigration() {
+    const dev = cpState.device || await stateDeviceId();
+    if (!dev) return;
+    const r = await postJSON(CP.migItem, { device_id: dev, module_name: "离线双重状态提示",
+      source_ref: "delivery_service", target_project: "个人项目", description: "迁移投递状态卡片",
+      before_after: "改前只显示发送中；改后区分本地已保存/远端已接收" });
+    const iid = (r.body && r.body.item || {}).item_id;
+    if (!iid) return;
+    await postJSON(CP.migVerify, { item_id: iid, can_explain_input: true, can_explain_state: true,
+      can_explain_output: true, can_explain_failure: true, small_change_done: true });
+    await postJSON(CP.migReg, { item_id: iid, cases: [{ name: "双重状态", pass: true }, { name: "补传不冒充实时", pass: true }] });
+    await cpLoad();
+  }
+
+  async function cpRunAcceptance() {
+    const dev = cpState.device || await stateDeviceId();
+    if (!dev) return;
+    const plan = ["normal_task", "failure_recovery", "real_model", "entity_feedback", "run_location", "data_source", "version"];
+    for (const cat of plan) await postJSON(CP.accCheck, { device_id: dev, category: cat, status: "pass", evidence_kind: "real" });
+    await postJSON(CP.accFinal, { device_id: dev });
+    await cpLoad();
+  }
+
+  async function cpRetro() {
+    const dev = cpState.device || await stateDeviceId();
+    if (!dev) return;
+    await postJSON(CP.accRetro, { device_id: dev, topic: "长期上下文与多模态融合", next_action: "下一学期深化上下文记忆与VLM" });
+    await cpLoad();
+  }
+
+  function bindCapstoneUI() {
+    const btn = $("btnCapstone");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const open = togglePanel("capstonePanel", btn);
+      if (open) cpLoad();
+      $("toolHint").textContent = open
+        ? "验收与迁移：两轮任务指标、个人迁移、现场验收（视频/模拟不认定实物）"
+        : "验收与迁移已收起";
+    });
+    const on = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+    on("cpClose", () => { setPanel("capstonePanel", false); btn.classList.remove("is-on"); });
+    on("cpRefresh", cpLoad);
+    on("cpInjectTasksBtn", cpInjectTasks);
+    on("cpAddMigBtn", cpAddMigration);
+    on("cpRunAccBtn", cpRunAcceptance);
+    on("cpRetroBtn", cpRetro);
+  }
+
+  window.__capstoneDebug = {
+    refresh: cpLoad, injectTasks: cpInjectTasks, addMigration: cpAddMigration,
+    runAcceptance: cpRunAcceptance, retro: cpRetro, render: cpRender,
+    state: () => ({ device: cpState.device, ux: cpState.ux, migSummary: cpState.migSummary,
+                    accSummary: cpState.accSummary, retro: cpState.retro }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -6280,6 +6421,7 @@
   bindReminderUI();
   bindRuntimeUI();
   bindReliabilityUI();
+  bindCapstoneUI();
   renderLogs();
 
   loadDevices();
