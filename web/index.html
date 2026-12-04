@@ -119,6 +119,10 @@
             title="第 12 周：主动提醒的显式偏好——确认/纠正/忽略/稍后/恢复默认，记住这次选择，也能一键撤回（显式规则，不是在线训练）">
       <i>◔</i><span>提醒偏好</span>
     </button>
+    <button id="btnRuntime" class="tool" type="button"
+            title="第 13 周：哪些功能在设备端 / 近端边缘主机 / 服务器运行、断开外网后还能完成什么；运行位置清单 + 本地/联网能力表 + 目标端推理接入">
+      <i>⛁</i><span>运行位置</span>
+    </button>
   </div>
   <div id="toolHint" class="tool-hint">就绪</div>
 </section>
@@ -581,6 +585,62 @@
     <h3>结构化反馈与配置变更<span class="h2-note">保存反馈=显式规则调整，不等于在线训练/自动学习成功</span></h3>
   </div>
   <div id="rmFeedback" class="state-list">—</div>
+</section>
+
+<!-- ══════════════════ 第 13 周：连接目标端推理与联网服务 ══════════════════ -->
+<section id="runtimePanel" class="card drawer hidden">
+  <div class="drawer-head">
+    <h2>运行位置与目标端推理<span class="h2-note">第13周：哪些功能在设备端 / 近端边缘主机 / 服务器运行，断开外网后还能完成什么</span></h2>
+    <div class="drawer-acts">
+      <span id="rtDeviceChip" class="chip">—</span>
+      <span id="rtConnChip" class="chip">—</span>
+      <button id="rtRefresh" class="mini" type="button"
+              title="GET /api/v1/runtime/inventory + /capability_table + /summary：刷新运行位置清单与本地/联网能力表">刷新</button>
+      <button id="rtClose" class="mini" type="button">收起</button>
+    </div>
+  </div>
+
+  <div class="state-bar">
+    <span id="rtSummary" class="state-summary">—</span>
+    <button id="rtConnOnline" class="mini" type="button" title="恢复外部网络（online）">恢复联网</button>
+    <button id="rtConnOffline" class="mini mini-stop" type="button"
+            title="只断开外部网络（模拟）：127.0.0.1 回环、设备端本地反馈、近端边缘主机本地推理都不受影响">断开外网（模拟）</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>运行位置清单<span class="h2-note">每项能力跑在哪 + 是否依赖外网 + 断网行为；模型/接口/性能读取自目标端运行包</span></h3>
+  </div>
+  <div id="rtInventory" class="state-list">—</div>
+
+  <div class="state-sources-head">
+    <h3>本地 / 联网能力表<span class="h2-note">本地基础断网仍可用；联网增强不可用时给出提示与本地替代</span></h3>
+  </div>
+  <div id="rtCapTable" class="rt-table-wrap">—</div>
+
+  <div class="state-bar">
+    <span id="rtMustLocal" class="state-summary">必须本地可用的交互：—</span>
+  </div>
+
+  <div class="state-inject">
+    <span class="state-inject-label">目标端推理接入：把当前设备最新画面交给「近端边缘主机」运行包做一次真实推理并落库（没有画面会如实提示）：</span>
+    <button id="rtInferBtn" class="mini mini-primary" type="button"
+            title="POST /api/v1/runtime/target_infer {device_id, use_latest_frame:true}">接入一次目标端推理</button>
+  </div>
+  <div id="rtInferOut" class="state-reply">—</div>
+
+  <div class="state-sources-head">
+    <h3>目标端接入记录<span class="h2-note">route=edge_host 才算目标端证据；仅边缘主机推理=近端边缘验证，目标设备验收待补</span></h3>
+  </div>
+  <div id="rtIntegrations" class="state-list">—</div>
+
+  <div class="state-ask">
+    <input id="rtQInput" class="mini state-input" type="text" value="查看上次数据"
+           placeholder="问一句话，对比「本地基础反馈」与「联网增强」" />
+    <button id="rtLocalBtn" class="mini mini-primary" type="button">本地基础反馈</button>
+    <button id="rtEnhancedBtn" class="mini" type="button"
+            title="联网语言增强：未配置或断外网时明确提示不可用，并给出本地基础反馈">联网增强回答</button>
+  </div>
+  <div id="rtReplyOut" class="state-reply">—</div>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

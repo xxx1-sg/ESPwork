@@ -121,6 +121,14 @@ try:
 except ImportError:
     sys.path.insert(0, BASE_DIR)
     import reminder_service
+# ---- 第 13 周：连接目标端推理与联网服务（运行位置清单 / 本地联网能力表 / 目标端接入）----
+#   ★ 只做"运行位置编排 + 能力记账"，不重建独立平台：视觉/语音/规则全复用已有模块；
+#     目标端推理通过 127.0.0.1 调近端边缘主机的运行包（backend/edge_infer_service.py）。
+try:
+    import runtime_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import runtime_service
 
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
@@ -171,6 +179,13 @@ SNAPSHOT_DIR = os.environ.get("SENSOR_SNAPSHOT_DIR",
 #     始终能对上（即便原快照日后被保留策略清理，推理的输入证据仍在）。
 VISION_INFER_DIR = os.environ.get("SENSOR_VISION_INFER_DIR",
                                   os.path.join(BASE_DIR, "data", "vision_infer"))
+
+# ---- 第 13 周：目标端推理（近端边缘主机运行包）----
+#   目标端推理的输入副本单独落盘，不与第 8 周"教师基线进程内推理"的副本混在一起。
+RUNTIME_INFER_DIR = os.environ.get("SENSOR_RUNTIME_INFER_DIR",
+                                   os.path.join(BASE_DIR, "data", "runtime_infer"))
+#   目标端运行包地址（默认本机回环；断外网不影响回环，因此本地推理仍可用）。
+RUNTIME_EDGE_URL = os.environ.get("RUNTIME_EDGE_URL", "http://127.0.0.1:8014")
 
 # ---- 第 5 周：语音 ----
 # 录音是**二进制 WAV**：16kHz/16bit/mono 约 32KB/秒，40 秒的一句话约 1.28MB。
@@ -608,6 +623,13 @@ def db_init():
         reminder_service.db_init(conn)
     finally:
         conn.close()
+    # 第 13 周：运行位置/能力记账表（runtime_integrations / runtime_settings / runtime_events）
+    conn = db_connect()
+    try:
+        runtime_service.db_init(conn)
+    finally:
+        conn.close()
+    os.makedirs(RUNTIME_INFER_DIR, exist_ok=True)
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
     conn = db_connect()
     try:
@@ -3804,6 +3826,21 @@ reminder_service.bind(
     db_path=DB_PATH,
     utc_now=utc_now_iso,
 )
+# 第 13 周：运行位置编排与目标端推理接入
+#   ★ 目标端运行包地址、快照读取、最新帧读取、本地语言助手都通过 bind 注入；
+#     本模块不反向 import server，避免"两份单例"。
+runtime_service.bind(
+    db_path=DB_PATH,
+    utc_now=utc_now_iso,
+    edge_url=RUNTIME_EDGE_URL,
+    vision_dir=RUNTIME_INFER_DIR,
+    snapshot_get=lambda sid: snapshot_get(sid),
+    snapshot_dir=SNAPSHOT_DIR,
+    latest_frame=lambda dev: cam_latest_frame(dev),
+    local_query=lambda payload: nl_assistant.handle_query(payload),
+    llm_enabled=lambda: nl_assistant._llm_cfg().get("enabled", False),
+    llm_model=lambda: nl_assistant._llm_cfg().get("model"),
+)
 
 
 # ===========================================================================
@@ -3899,6 +3936,11 @@ class Handler(BaseHTTPRequestHandler):
         # ★ 第 8 周：视觉推理也支持"直接上传一张图"（备用路径/探针），body = 原始 JPEG。
         if path == "/api/v1/vision/infer/upload":
             self._handle_vision_upload(remote)
+            return
+
+        # ★ 第 13 周：目标端推理也支持"直接上传一张图"，body = 原始 JPEG（探针用）。
+        if path == "/api/v1/runtime/target_infer/upload":
+            self._handle_runtime_target_upload(remote)
             return
 
         # ★ 第 5 周：语音 turn 的 body 是**原始 WAV 二进制**，同理必须先分流。
@@ -4015,6 +4057,19 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/v1/reminder/reminder/") and path.endswith("/respond"):
             rid = path[len("/api/v1/reminder/reminder/"):-len("/respond")]
             handler = lambda: reminder_service.respond_reminder(rid, payload)
+        # ---- 第 13 周：运行位置 / 目标端推理接入 / 本地基础反馈 vs 联网增强 ----
+        elif path == "/api/v1/runtime/connectivity":
+            handler = lambda: runtime_service.set_connectivity(payload)
+        elif path == "/api/v1/runtime/target_infer":
+            # 两种输入：{snapshot_id} 走按需快照；{device_id, use_latest_frame:true} 走最新帧
+            if (payload or {}).get("snapshot_id"):
+                handler = lambda: runtime_service.target_infer_snapshot(payload)
+            else:
+                handler = lambda: runtime_service.target_infer_latest(payload)
+        elif path == "/api/v1/runtime/local_reply":
+            handler = lambda: runtime_service.local_reply(payload)
+        elif path == "/api/v1/runtime/enhanced_reply":
+            handler = lambda: runtime_service.enhanced_reply(payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4308,6 +4363,35 @@ class Handler(BaseHTTPRequestHandler):
             simulated=str(q("sim") or "").lower() in ("1", "true", "yes"))
         self._send_json(status, resp)
 
+    def _handle_runtime_target_upload(self, remote):
+        """POST /api/v1/runtime/target_infer/upload —— body = 原始 JPEG。
+
+        把这张图交给"近端边缘主机"上的目标端运行包做一次真实推理并落一条接入记录。
+        query：device_id / task / model_id / source / allow_fallback=0|1
+        ★ 这是"至少一条目标端真实推理接入记录"的探针/真实入口。
+        """
+        raw = self._read_raw(CAM_MAX_BODY)
+        if raw is None:
+            return
+        if not _jpeg_looks_valid(raw):
+            self._send_json(HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "不是完整的 JPEG（缺 SOI/EOI）"})
+            return
+        qs = parse_qs(urlparse(self.path).query)
+
+        def q(name, default=None):
+            v = qs.get(name)
+            return v[0] if v else default
+
+        allow_fb = str(q("allow_fallback", "1")).lower() not in ("0", "false", "no")
+        status, resp = runtime_service.target_infer_bytes(
+            q("device_id"), raw,
+            task=q("task") or vision_model.TASK_USABILITY,
+            model_id=q("model_id"),
+            source=q("source") or "upload",
+            allow_fallback=allow_fb)
+        self._send_json(status, resp)
+
     def _cam_capture_api(self, payload):
         """网页点「拍照」——只登记请求，真正按快门在设备端。"""
         device_id = (payload or {}).get("device_id")
@@ -4583,6 +4667,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/v1/reminder/reminder/"):
             rid = path[len("/api/v1/reminder/reminder/"):]
             self._send_json(*reminder_service.get_reminder(rid))
+        # ---- 第 13 周：运行位置清单 / 本地联网能力表 / 目标端接入记录 / 汇总 ----
+        elif path == "/api/v1/runtime/inventory":
+            self._send_json(*runtime_service.inventory())
+        elif path == "/api/v1/runtime/capabilities":
+            self._send_json(*runtime_service.capability_table())
+        elif path == "/api/v1/runtime/capability_table":
+            self._send_json(*runtime_service.capability_table())
+        elif path == "/api/v1/runtime/connectivity":
+            self._send_json(HTTPStatus.OK, {"ok": True,
+                                            "connectivity": runtime_service.get_connectivity()})
+        elif path == "/api/v1/runtime/integrations":
+            self._send_json(*runtime_service.list_integrations(
+                q("device_id"), q("limit", "20"), q("route")))
+        elif path.startswith("/api/v1/runtime/integration/"):
+            iid = path[len("/api/v1/runtime/integration/"):]
+            self._send_json(*runtime_service.get_integration(iid))
+        elif path == "/api/v1/runtime/summary":
+            self._send_json(*runtime_service.summary(q("device_id")))
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -4809,6 +4911,17 @@ def main():
     print("  红线     : 同一事件重放不重复提醒；关闭后不继续打扰；保存反馈≠在线训练/自动学习成功")
     print("  冷却     : 忽略/纠正后冷却 %d 秒；稍后默认 %d 秒（均可环境变量覆盖）"
           % (reminder_service.COOLDOWN_S, reminder_service.SNOOZE_S))
+    print("  ---- 第 13 周：连接目标端推理与联网服务 ----")
+    print("  运行位置 : GET  /api/v1/runtime/inventory           运行位置清单（设备/边缘主机/后端/浏览器/云）")
+    print("  能力表   : GET  /api/v1/runtime/capability_table    本地基础 vs 联网增强 + 断网行为 + 本地替代")
+    print("  外网开关 : GET/POST /api/v1/runtime/connectivity    online / offline_simulated（模拟断开外网）")
+    print("  目标端推理: POST /api/v1/runtime/target_infer[/upload]  接入一次真实推理并落库")
+    print("  本地反馈 : POST /api/v1/runtime/local_reply       本地规则 + 模板回答（不联网）")
+    print("  联网增强 : POST /api/v1/runtime/enhanced_reply    不可用时给提示并回退本地基础反馈")
+    print("  接入记录 : GET  /api/v1/runtime/integrations | /runtime/summary  记录与当堂验证汇总")
+    print("  运行包   : 另起一进程 backend/edge_infer_service.py（默认 127.0.0.1:%s）"
+          % RUNTIME_EDGE_URL.rsplit(":", 1)[-1])
+    print("  红线     : 运行位置不混（route/runtime_location 必标）；仅边缘主机推理=近端边缘验证，目标设备验收待补")
     print("=" * 70)
     try:
         srv.serve_forever()

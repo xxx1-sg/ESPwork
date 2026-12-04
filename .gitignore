@@ -104,3 +104,6 @@ backend/data/snapshots/
 
 # ---- 零散截图（截图工具的中间产物，没有任何文档引用）----
 docs/img/where_click.png
+
+# week13: runtime target-inference input copies (per-run JPEG), not for VCS
+backend/data/runtime_infer/

@@ -1290,3 +1290,22 @@ body.is-stale .axis-card{ border-style: dashed; }
 #reminderPanel .state-inject{ flex-wrap:wrap; }
 #reminderPanel .rm-acts .mini{ min-width:auto; }
 
+
+/* ===== 第 13 周：运行位置与目标端推理 ===== */
+#runtimePanel .state-bar{ flex-wrap:wrap; gap:8px; }
+#runtimePanel .state-inject{ flex-wrap:wrap; }
+.rt-loc{ margin:10px 0 14px; }
+.rt-loc-h{ display:flex; align-items:baseline; gap:8px; margin:2px 0 6px;
+  padding-bottom:4px; border-bottom:1px dashed var(--line); }
+.rt-loc-h b{ font-size:13px; color:var(--text); }
+.rt-cap{ border-left:3px solid var(--primary-line); }
+.rt-table-wrap{ overflow-x:auto; margin:4px 0 10px; }
+.rt-table{ width:100%; border-collapse:collapse; font-size:12px; }
+.rt-table th, .rt-table td{ padding:6px 8px; text-align:left; vertical-align:top;
+  border-bottom:1px solid var(--line); }
+.rt-table th{ color:var(--muted); font-weight:600; white-space:nowrap;
+  background:var(--track); }
+.rt-table td{ color:var(--text); }
+.rt-table .rt-row-net td{ background:rgba(207,132,25,.06); }
+.rt-table .rt-row-local td{ background:rgba(15,168,126,.04); }
+.rt-integ{ border-left:3px solid var(--ok); }

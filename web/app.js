@@ -2774,6 +2774,268 @@
   };
 
   // ==========================================================================
+  // 第 13 周：连接目标端推理与联网服务
+  //   本周问题：哪些功能在设备端运行、哪些依赖网络，断开外网后还能完成什么？
+  //   运行位置不混：每条推理都带 runtime_location / route（服务端给定，前端只展示）；
+  //   本地基础 vs 联网增强：联网增强不可用时给出明确提示，并提供本地基础反馈；
+  //   仅边缘主机推理 = 近端边缘验证，目标设备验收待补（target_device_status=pending）。
+  //   前端不自行判断"能不能用"，一律以接口返回的 status/available 为准。
+  // ==========================================================================
+  const RT = {
+    inventory:  "/api/v1/runtime/inventory",
+    capTable:   "/api/v1/runtime/capability_table",
+    summary:    "/api/v1/runtime/summary",
+    integrations:"/api/v1/runtime/integrations",
+    connectivity:"/api/v1/runtime/connectivity",
+    targetInfer:"/api/v1/runtime/target_infer",
+    localReply: "/api/v1/runtime/local_reply",
+    enhancedReply:"/api/v1/runtime/enhanced_reply",
+  };
+  const rtState = { device: null, inventory: null, capTable: null, summary: null,
+                    integrations: [], reply: null };
+
+  const RT_LOC_ORDER = ["device", "near_end_edge_host", "server", "browser", "cloud"];
+  const RT_STATUS = {
+    available_local:   ["本地可用", "s-ok"],
+    unavailable_local: ["本地不可用", "s-bad"],
+    available:         ["可用", "s-ok"],
+    unconfigured:      ["未配置", "s-warn"],
+    unavailable_offline:["断网不可用", "s-bad"],
+  };
+
+  function rtChip(text, cls) { return `<span class="snap-chip ${cls || "s-idle"}">${esc(text)}</span>`; }
+  function rtStatusChip(status) {
+    const m = RT_STATUS[status] || ["—", "s-idle"];
+    return rtChip(m[0], m[1]);
+  }
+
+  function rtRenderSummary() {
+    const el = $("rtSummary");
+    if (!el) return;
+    const s = rtState.summary || {};
+    const c = s.counts || {};
+    const conn = s.connectivity || {};
+    const off = s.offline_verification || {};
+    const td = s.target_device || {};
+    const modeTxt = conn.mode === "offline_simulated" ? "断开外网（模拟）" : "在线";
+    el.textContent = `连接：${modeTxt} · 能力 ${c.capability_count || 0} 项（本地基础 ${
+      c.local_basic_count || 0} / 联网增强 ${c.network_enhanced_count || 0}）· 目标端证据 ${
+      (s.target_inference || {}).edge_host_records || 0} 条 · 断网本地验证：${
+      off.verified ? "已通过" : "未验证"} · 目标设备验收：${td.status === "pending" ? "待补" : td.status}`;
+    const chip = $("rtConnChip");
+    if (chip) { chip.textContent = conn.mode === "offline_simulated" ? "已断外网（模拟）" : "在线"; }
+  }
+
+  function rtRenderInventory() {
+    const box = $("rtInventory");
+    if (!box) return;
+    const inv = rtState.inventory || {};
+    const locs = inv.locations || [];
+    if (!locs.length) { box.innerHTML = '<div class="cam-empty">—</div>'; return; }
+    const ordered = locs.slice().sort(
+      (a, b) => RT_LOC_ORDER.indexOf(a.location) - RT_LOC_ORDER.indexOf(b.location));
+    box.innerHTML = ordered.map((loc) => {
+      const caps = loc.capabilities || [];
+      return `<div class="rt-loc">
+        <div class="rt-loc-h"><b>${esc(loc.location_label)}</b>
+          <span class="h2-note">${caps.length} 项能力</span></div>
+        ${caps.map((c) => `<div class="state-item rt-cap">
+          <div class="state-item-h"><b>${esc(c.name)}</b> ${rtStatusChip(c.status)}
+            <span class="h2-note">${esc(c.category_label || "")}${c.requires_external_network ? " · 需外网" : ""}</span></div>
+          <div class="state-item-e">${esc(c.detail || "")}</div>
+          <div class="state-item-e h2-note">断网：${esc(c.offline_label || "")}${
+            c.local_alternative ? " · 本地替代：" + esc(c.local_alternative) : ""}</div>
+          <div class="state-item-e h2-note">证据：${esc(c.evidence || "")}${
+            c.evidence_present === false ? "（缺失）" : ""}</div>
+        </div>`).join("")}
+      </div>`;
+    }).join("");
+  }
+
+  function rtRenderCapTable() {
+    const box = $("rtCapTable");
+    if (!box) return;
+    const t = rtState.capTable || {};
+    const rows = t.rows || [];
+    if (!rows.length) { box.innerHTML = '<div class="cam-empty">—</div>'; return; }
+    const head = "<tr><th>能力</th><th>运行位置</th><th>类别</th><th>需外网</th><th>断外网后</th><th>本地替代 / 说明</th></tr>";
+    const body = rows.map((r) => {
+      const cls = r.category === "network_enhanced" ? "rt-row-net" : "rt-row-local";
+      return `<tr class="${cls}">
+        <td>${esc(r.name)}${r.must_be_local ? ' <b title="必须本地可用">★</b>' : ""}</td>
+        <td>${esc(r.location_label)}</td>
+        <td>${esc(r.category_label)}</td>
+        <td>${r.requires_external_network ? "是" : "否"}</td>
+        <td>${esc(r.offline_label)}</td>
+        <td>${esc(r.local_alternative || (r.unavailable_hint || "—"))}</td>
+      </tr>`;
+    }).join("");
+    box.innerHTML = `<table class="rt-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+  }
+
+  function rtRenderMustLocal() {
+    const el = $("rtMustLocal");
+    if (!el) return;
+    const s = rtState.summary || {};
+    const items = s.must_be_local_declared || [];
+    if (!items.length) { el.textContent = "必须本地可用的交互：—"; return; }
+    el.textContent = "必须本地可用的交互：" + items.map(
+      (x) => `${x.name}（${x.location_label}）`).join("；");
+  }
+
+  function rtRenderIntegrations() {
+    const box = $("rtIntegrations");
+    if (!box) return;
+    const items = rtState.integrations || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="cam-empty">还没有目标端接入记录。点上方「接入一次目标端推理」。</div>';
+      return;
+    }
+    box.innerHTML = items.map((x) => {
+      const routeCls = x.route === "edge_host" ? "s-ok" : "s-warn";
+      const routeTxt = x.route === "edge_host" ? "目标端（边缘主机）" : "本机进程内（非目标端）";
+      const scopeTxt = x.verification_scope === "near_end_edge" ? "近端边缘验证" : "本机进程内验证";
+      return `<div class="state-item rt-integ">
+        <div class="state-item-h"><b>${esc(x.model_id || "")}</b> ${rtChip(routeTxt, routeCls)}
+          ${rtChip(scopeTxt, "s-idle")}
+          <span class="h2-note">${esc(x.created_at_utc || "")}</span></div>
+        <div class="state-item-e">结论：${esc(x.label_text || x.abstain_reason || "（无结论）")} ·
+          分数 ${x.score == null ? "—" : esc(x.score)}（未校准）</div>
+        <div class="state-item-e h2-note">运行位置：${esc(x.runtime_location_label || x.runtime_location)} ·
+          传输 ${esc(x.transport)} · 耗时 ${x.latency_ms == null ? "—" : x.latency_ms + "ms"} ·
+          目标设备验收 ${esc(x.target_device_status || "pending")}</div>
+      </div>`;
+    }).join("");
+  }
+
+  async function rtLoad() {
+    const dev = await stateDeviceId();
+    rtState.device = dev;
+    const chip = $("rtDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    try {
+      const [inv, cap, sum, integ] = await Promise.all([
+        getJSON(RT.inventory),
+        getJSON(RT.capTable),
+        getJSON(RT.summary + (dev ? "?device_id=" + encodeURIComponent(dev) : "")),
+        getJSON(RT.integrations + "?limit=10" + (dev ? "&device_id=" + encodeURIComponent(dev) : "")),
+      ]);
+      rtState.inventory = inv.body || {};
+      rtState.capTable = cap.body || {};
+      rtState.summary = sum.body || {};
+      rtState.integrations = (integ.body && integ.body.integrations) || [];
+      rtRenderSummary();
+      rtRenderInventory();
+      rtRenderCapTable();
+      rtRenderMustLocal();
+      rtRenderIntegrations();
+    } catch (e) {
+      const el = $("rtSummary");
+      if (el) el.textContent = "运行位置读取失败：" + ((e && e.message) || e);
+    }
+  }
+
+  async function rtSetConn(mode) {
+    try {
+      const r = await postJSON(RT.connectivity, { mode });
+      if (r.status !== 200) { addLog("warn", "切换外网状态失败：" + ((r.body && r.body.error) || "")); return; }
+      addLog("ok", mode === "offline_simulated" ? "已断开外网（模拟）" : "已恢复联网");
+      await rtLoad();
+    } catch (e) {
+      addLog("warn", "切换外网状态失败：" + ((e && e.message) || e));
+    }
+  }
+
+  async function rtInfer() {
+    const out = $("rtInferOut");
+    const dev = rtState.device || await stateDeviceId();
+    if (!dev) { if (out) out.textContent = "请先在顶部选择设备（或打开相机让系统识别到设备）。"; return; }
+    if (out) out.textContent = "正在把最新画面交给目标端运行包推理…";
+    try {
+      const r = await postJSON(RT.targetInfer, { device_id: dev, use_latest_frame: true });
+      if (r.status === 201) {
+        const it = (r.body && r.body.integration) || {};
+        const v = (r.body && r.body.verification) || {};
+        if (out) out.textContent = `已接入：${it.label_text || "（无结论）"} · 运行位置 ${
+          it.runtime_location_label || it.runtime_location} · route=${it.route} · ${
+          v.scope_label || ""} · 目标设备验收${v.target_device_status || "pending"}。`;
+        await rtLoad();
+      } else {
+        const err = (r.body && r.body.error) || {};
+        if (out) out.textContent = "接入失败：" + (err.message || JSON.stringify(err || r.status));
+      }
+    } catch (e) {
+      if (out) out.textContent = "接入失败：" + ((e && e.message) || e);
+    }
+  }
+
+  function rtRenderReply(kind, j) {
+    const out = $("rtReplyOut");
+    if (!out) return;
+    if (kind === "local") {
+      out.textContent = `【本地基础反馈 · ${j.runtime_location_label || "本机后端"}】${
+        j.answer || "（无回答）"}`;
+      return;
+    }
+    // enhanced
+    if (j.available) {
+      out.textContent = `【联网增强 · ${j.runtime_location_label || "云端"}】${j.answer || "（无回答）"}`;
+    } else {
+      const fb = j.local_fallback || {};
+      out.textContent = `⚠ 联网增强不可用（${j.reason || "unknown"}）：${j.hint || ""} ` +
+        `已使用本地基础反馈：【${fb.answer || "（无回答）"}】`;
+    }
+  }
+
+  async function rtLocalReply() {
+    const q = ($("rtQInput") && $("rtQInput").value) || "查看上次数据";
+    try {
+      const r = await postJSON(RT.localReply, { question: q, device_id: rtState.device });
+      if (r.status === 200) rtRenderReply("local", r.body || {});
+      else { const out = $("rtReplyOut"); if (out) out.textContent = "本地反馈失败：" + (((r.body || {}).error || {}).message || r.status); }
+    } catch (e) { addLog("warn", "本地反馈失败：" + ((e && e.message) || e)); }
+  }
+
+  async function rtEnhancedReply() {
+    const q = ($("rtQInput") && $("rtQInput").value) || "查看上次数据";
+    try {
+      const r = await postJSON(RT.enhancedReply, { question: q, device_id: rtState.device });
+      if (r.status === 200) rtRenderReply("enhanced", r.body || {});
+      else { const out = $("rtReplyOut"); if (out) out.textContent = "联网增强失败：" + (((r.body || {}).error || {}).message || r.status); }
+    } catch (e) { addLog("warn", "联网增强失败：" + ((e && e.message) || e)); }
+  }
+
+  function bindRuntimeUI() {
+    const btn = $("btnRuntime");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const open = togglePanel("runtimePanel", btn);
+      if (open) rtLoad();
+      $("toolHint").textContent = open
+        ? "运行位置：断外网后本地推理与本地反馈仍运行；仅边缘主机推理=近端边缘验证"
+        : "运行位置已收起";
+    });
+    const on = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+    on("rtClose", () => { setPanel("runtimePanel", false); btn.classList.remove("is-on"); });
+    on("rtRefresh", rtLoad);
+    on("rtConnOnline", () => rtSetConn("online"));
+    on("rtConnOffline", () => rtSetConn("offline_simulated"));
+    on("rtInferBtn", rtInfer);
+    on("rtLocalBtn", rtLocalReply);
+    on("rtEnhancedBtn", rtEnhancedReply);
+  }
+
+  window.__runtimeDebug = {
+    refresh: rtLoad, setConnectivity: rtSetConn, infer: rtInfer,
+    localReply: rtLocalReply, enhancedReply: rtEnhancedReply,
+    renderInventory: rtRenderInventory, renderCapTable: rtRenderCapTable,
+    renderSummary: rtRenderSummary, renderIntegrations: rtRenderIntegrations,
+    state: () => ({ device: rtState.device, inventory: rtState.inventory,
+                    capTable: rtState.capTable, summary: rtState.summary,
+                    integrations: rtState.integrations }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -5831,6 +6093,7 @@
   bindVoiceUI();
   bindStateUI();
   bindReminderUI();
+  bindRuntimeUI();
   renderLogs();
 
   loadDevices();

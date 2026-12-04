@@ -1,0 +1,119 @@
+{
+  "note": "第13周：一条真实的目标端推理接入记录（近端边缘主机运行包）",
+  "captured_at_utc": "2026-12-04T01:25:28.781Z",
+  "input_image": "real_photo",
+  "integration": {
+    "integration_id": "rti_851544bd749e",
+    "device_id": "esp32s3eye-1C704C",
+    "snapshot_id": null,
+    "task": "image_usability",
+    "model_id": "teacher_baseline_v1",
+    "model_version": "2026.11.08-baseline",
+    "model_role": "teacher",
+    "is_real_model": true,
+    "route": "edge_host",
+    "runtime_location": "near_end_edge_host",
+    "runtime_location_label": "近端边缘主机（本机 PC）",
+    "transport": "http",
+    "endpoint": "http://127.0.0.1:8014/infer",
+    "verification_scope": "near_end_edge",
+    "target_device_status": "pending",
+    "target_device_note": "目标设备（ESP32-S3-EYE）本次未运行该目标端模型接口：仅近端边缘主机推理时标为「近端边缘验证」，目标设备验收待补。",
+    "used_fallback": false,
+    "fallback_reason": null,
+    "evidence_kind": "real_model",
+    "counts_as_evidence": true,
+    "label": "usable",
+    "label_text": "画面可用",
+    "score": 0.98,
+    "score_kind": "uncalibrated_model_score",
+    "abstained": false,
+    "abstain_reason": null,
+    "latency_ms": 18,
+    "total_ms": 32,
+    "input_sha256": "df78e8d5e022c7017f67e1703368014c18eb26c2ae5b0500923670a64bdc4d66",
+    "input_byte_len": 89832,
+    "input_width": 1600,
+    "input_height": 1200,
+    "connectivity_mode": "offline_simulated",
+    "source": "probe_real_photo",
+    "created_at_utc": "2026-12-04T01:25:28.781Z",
+    "version": 0,
+    "result": {
+      "task": "image_usability",
+      "task_name": "画面可用性 / 遮挡识别",
+      "model": {
+        "id": "teacher_baseline_v1",
+        "version": "2026.11.08-baseline",
+        "role": "teacher",
+        "is_real_model": true,
+        "tasks": [
+          "image_usability",
+          "scene_coarse"
+        ],
+        "runtime_location": "本机后端进程 backend/（纯标准库解析 JPEG 的 DC 系数，CPU，不联网）",
+        "description": "教师真实基线：从 JPEG 字节量亮度/平坦度，做可用性判定与粗场景分类；分数为未校准的自评分。"
+      },
+      "requested_model": "teacher_baseline_v1",
+      "fallback_reason": null,
+      "labels": [
+        "usable",
+        "occluded"
+      ],
+      "label": "usable",
+      "label_text": "画面可用",
+      "score": 0.98,
+      "score_kind": "uncalibrated_model_score",
+      "score_note": "这是模型自评分，未经校准，只在同一模型内部可比较，不等于现实正确率。",
+      "abstained": false,
+      "abstain_reason": null,
+      "top": [
+        {
+          "label": "usable",
+          "score": 0.98
+        },
+        {
+          "label": "occluded",
+          "score": 0.02
+        }
+      ],
+      "thresholds": {
+        "abstain_below": 0.55,
+        "high_score_at": 0.8
+      },
+      "evidence_kind": "real_model",
+      "input": {
+        "sha256": "df78e8d5e022c7017f67e1703368014c18eb26c2ae5b0500923670a64bdc4d66",
+        "byte_len": 89832,
+        "width": 1600,
+        "height": 1200,
+        "available": true
+      },
+      "metrics": {
+        "available": true,
+        "reason": "",
+        "width": 1600,
+        "height": 1200,
+        "subsampling": "4:2:2",
+        "mean_luma": 144.49,
+        "luma_std": 63.63,
+        "dark_ratio": 0.0,
+        "bright_ratio": 0.2325,
+        "sample_mcus": 600,
+        "total_mcus": 15000,
+        "sampled_rows_pct": 4.0
+      },
+      "seen": "画面可用：亮度 144.5、块间标准差 63.6，有正常的明暗结构",
+      "uncertain": "画面里具体有什么（是否有人、是什么物体）本模型不做识别；当前分数 0.98 只是模型自评分，未校准，不代表现实正确率。",
+      "limits": "只测画面亮度与纹理，不识别画面里的物体/人物，也不判断是否有人身危险。",
+      "explain": "模型判断为「画面可用」。看到了：画面可用：亮度 144.5、块间标准差 63.6，有正常的明暗结构。还不能确定：画面里具体有什么（是否有人、是什么物体）本模型不做识别；当前分数 0.98 只是模型自评分，未校准，不代表现实正确率。"
+    },
+    "has_image": true
+  },
+  "verification": {
+    "scope": "near_end_edge",
+    "scope_label": "近端边缘验证",
+    "target_device_status": "pending",
+    "target_device_note": "目标设备（ESP32-S3-EYE）本次未运行该目标端模型接口：仅近端边缘主机推理时标为「近端边缘验证」，目标设备验收待补。"
+  }
+}
