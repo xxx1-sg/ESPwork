@@ -1309,3 +1309,9 @@ body.is-stale .axis-card{ border-style: dashed; }
 .rt-table .rt-row-net td{ background:rgba(207,132,25,.06); }
 .rt-table .rt-row-local td{ background:rgba(15,168,126,.04); }
 .rt-integ{ border-left:3px solid var(--ok); }
+
+/* ===== 第 14/15 周：离线与异常治理 ===== */
+#reliabilityPanel .state-bar{ flex-wrap:wrap; gap:8px; }
+#reliabilityPanel .state-inject{ flex-wrap:wrap; }
+.rl-anom{ border-left:3px solid var(--bad); background:rgba(224,67,67,.05); }
+#rlUnits .state-item, #rlAnEvents .state-item, #rlRules .state-item{ border-left:3px solid var(--primary-line); }

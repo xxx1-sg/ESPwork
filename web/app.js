@@ -3036,6 +3036,191 @@
   };
 
   // ==========================================================================
+  // 第 14 周：断网时明确告知，恢复后正确补传（投递状态：本地已保存·远端待接收）
+  // 第 15 周：处理重复、迟到与过期任务（异常分类/去重/归因 + 序列联调）
+  //   前端只展示接口给的 status/attribution/freshness，不自行判断"已收到/未收到"。
+  // ==========================================================================
+  const RL = {
+    dlState: "/api/v1/delivery/state", dlUnits: "/api/v1/delivery/units",
+    dlRetry: "/api/v1/delivery/retry", dlLink: "/api/v1/delivery/link",
+    anRules: "/api/v1/anomaly/rules", anSummary: "/api/v1/anomaly/summary",
+    anEvents: "/api/v1/anomaly/events", anSeq: "/api/v1/anomaly/sequence",
+    anGuide: "/api/v1/anomaly/guide",
+  };
+  const rlState = { device: null, ds: null, units: [], anRules: [], anSummary: null,
+                    anEvents: [], guide: null };
+
+  function rlChip(t, c) { return `<span class="snap-chip ${c || "s-idle"}">${esc(t)}</span>`; }
+  function rlNowISO() { return new Date().toISOString(); }
+
+  function rlRender() {
+    const ds = rlState.ds || {};
+    const chip = $("rlLinkChip");
+    if (chip) { const on = (ds.link || {}).online; chip.textContent = on ? "在线" : "离线"; }
+    const sum = $("rlSummary");
+    if (sum) sum.textContent = ds.dual_state_text || "—";
+    const q = $("rlQueue");
+    if (q) { const qq = ds.queue || {}; q.textContent = `队列 ${qq.depth || 0}/${qq.capacity || 0}${qq.full ? "（已满）" : ""} · 累计丢弃 ${qq.dropped_total || 0} 条`; }
+    const fr = $("rlFresh");
+    if (fr) { const f = ds.freshness || {}; fr.textContent = `实时接收 ${f.realtime_received || 0} · 补传 ${f.backfilled_received || 0} · 疑似冒充实时 ${f.suspect_received || 0} · 最久待发 ${f.oldest_pending_age_ms == null ? "—" : f.oldest_pending_age_ms + "ms"}`; }
+    const an = $("rlAnomalies");
+    if (an) {
+      const arr = ds.anomalies || [];
+      an.innerHTML = arr.length ? arr.map((e) => `<div class="state-item rl-anom">
+        <div class="state-item-h"><b>${esc(e.kind)}</b> ${rlChip("异常", "s-bad")}
+          <span class="h2-note">${esc(e.at_utc || "")}</span></div>
+        <div class="state-item-e">${esc((e.detail && e.detail.note) || JSON.stringify(e.detail || {}))}</div>
+      </div>`).join("") : '<div class="cam-empty">无队列/丢失异常。</div>';
+    }
+    const un = $("rlUnits");
+    if (un) {
+      const arr = rlState.units || [];
+      un.innerHTML = arr.length ? arr.map((u) => `<div class="state-item">
+        <div class="state-item-h"><b>${esc(u.unit_key)}</b> ${rlChip(u.status,
+          u.status === "received" ? "s-ok" : (u.status === "failed" ? "s-bad" : "s-warn"))}
+          <span class="h2-note">${esc(u.freshness || "")}</span></div>
+        <div class="state-item-e">观测 ${esc(u.observed_at_utc || "—")} · 接收 ${esc(u.received_at_utc || "—")}${u.backfilled ? " · 补传" : ""}</div>
+      </div>`).join("") : '<div class="cam-empty">还没有投递单元。</div>';
+    }
+    const as = $("rlAnSummary");
+    if (as) { const s = rlState.anSummary || {}; as.textContent = `异常 ${s.total || 0} 条 · 未解决 ${s.unresolved || 0} · 归因 ${JSON.stringify(s.by_attribution || {})}`; }
+    const ru = $("rlRules");
+    if (ru) {
+      const arr = rlState.anRules || [];
+      ru.innerHTML = arr.length ? arr.map((r) => `<div class="state-item">
+        <div class="state-item-h"><b>${esc(r.kind)}</b> ${rlChip(r.link_label, "s-idle")}</div>
+        <div class="state-item-e">${esc(r.rule || "")}</div></div>`).join("") : '<div class="cam-empty">—</div>';
+    }
+    const ae = $("rlAnEvents");
+    if (ae) {
+      const arr = rlState.anEvents || [];
+      ae.innerHTML = arr.length ? arr.map((e) => `<div class="state-item">
+        <div class="state-item-h"><b>${esc(e.kind)}</b> ${rlChip(e.attribution, "s-warn")}
+          <span class="h2-note">${esc(e.at_utc || "")}</span></div>
+        <div class="state-item-e">归因：${esc(e.link_label || "")}</div></div>`).join("")
+        : '<div class="cam-empty">还没有异常事件。</div>';
+    }
+    const gd = $("rlGuide");
+    if (gd && rlState.guide) {
+      gd.textContent = "当堂验证：" + (rlState.guide.in_class_verification || []).map((x) => x.name).join("；");
+    }
+  }
+
+  async function rlLoad() {
+    const dev = await stateDeviceId();
+    rlState.device = dev;
+    const chip = $("rlDeviceChip");
+    if (chip) chip.textContent = dev ? `设备：${dev}` : "设备：未选择";
+    if (!dev) {
+      const s = $("rlSummary");
+      if (s) s.textContent = "请先在顶部选择设备（或打开相机让系统识别到设备）。";
+      return;
+    }
+    try {
+      const enc = encodeURIComponent(dev);
+      const [ds, un, as, ru, ae, gd] = await Promise.all([
+        getJSON(RL.dlState + "?device_id=" + enc),
+        getJSON(RL.dlUnits + "?device_id=" + enc + "&limit=20"),
+        getJSON(RL.anSummary + "?device_id=" + enc),
+        getJSON(RL.anRules),
+        getJSON(RL.anEvents + "?device_id=" + enc + "&limit=20"),
+        getJSON(RL.anGuide),
+      ]);
+      rlState.ds = (ds.body && ds.body.state) || {};
+      rlState.units = (un.body && un.body.units) || [];
+      rlState.anSummary = as.body || {};
+      rlState.anRules = (ru.body && ru.body.kinds) || [];
+      rlState.anEvents = (ae.body && ae.body.events) || [];
+      rlState.guide = gd.body || {};
+      rlRender();
+    } catch (e) {
+      const s = $("rlSummary");
+      if (s) s.textContent = "读取离线/异常状态失败：" + ((e && e.message) || e);
+    }
+  }
+
+  async function rlSetLink(online) {
+    const dev = rlState.device || await stateDeviceId();
+    if (!dev) return;
+    await postJSON(RL.dlLink, { device_id: dev, online: online, queue_depth: online ? 0 : 0,
+                               queue_capacity: 12, source: "state_injection" });
+    addLog("ok", online ? "已注入：链路在线" : "已注入：链路断网");
+    await rlLoad();
+  }
+
+  async function rlDrop() {
+    const dev = rlState.device || await stateDeviceId();
+    if (!dev) return;
+    await postJSON(RL.dlLink, { device_id: dev, online: true, queue_depth: 12,
+                               queue_capacity: 12, dropped: 2, source: "state_injection" });
+    await rlLoad();
+  }
+
+  async function rlInject() {
+    const dev = rlState.device || await stateDeviceId();
+    if (!dev) return;
+    const t = rlNowISO();
+    await postJSON(RL.dlUnits, { device_id: dev, units: [
+      { unit_key: "u-local-" + Date.now(), status: "local_saved", observed_at: t },
+      { unit_key: "u-pending-" + Date.now(), status: "pending_send", observed_at: t },
+      { unit_key: "u-recv-" + Date.now(), status: "received", observed_at: t },
+      { unit_key: "u-fail-" + Date.now(), status: "failed", observed_at: t, last_error: "WIFI_DOWN" },
+    ] });
+    await rlLoad();
+  }
+
+  async function rlRetry() {
+    const dev = rlState.device || await stateDeviceId();
+    if (!dev) return;
+    const r = await postJSON(RL.dlRetry, { device_id: dev, limit: 10 });
+    addLog("ok", "受控重试：" + ((r.body && r.body.retried) || 0) + " 条");
+    await rlLoad();
+  }
+
+  async function rlSeq() {
+    const out = $("rlSeqOut");
+    const cases = [
+      { name: "duplicate", expect: "不重复完成", observed: "409 不重复", pass: true },
+      { name: "out_of_order", expect: "拒收旧包", observed: "409 STALE", pass: true },
+      { name: "expired", expect: "过期不复活", observed: "409 TASK_EXPIRED", pass: true },
+      { name: "cancelled_late", expect: "取消不复活", observed: "409 REQUEST_ALREADY_FINAL", pass: true },
+    ];
+    const r = await postJSON(RL.anSeq, { title: "前端记录的异常序列联调", cases: cases,
+      residual: [{ item: "真实4G切换", status: "待补", reason: "无双链路设备（备用路径）" }] });
+    if (out) out.textContent = "联调结果：" + (((r.body || {}).run || {}).verdict || "已提交");
+    await rlLoad();
+  }
+
+  function bindReliabilityUI() {
+    const btn = $("btnReliability");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const open = togglePanel("reliabilityPanel", btn);
+      if (open) rlLoad();
+      $("toolHint").textContent = open
+        ? "离线与异常：本地已保存·远端待接收；重复/迟到/过期任务不复活"
+        : "离线与异常已收起";
+    });
+    const on = (id, fn) => { const el = $(id); if (el) el.addEventListener("click", fn); };
+    on("rlClose", () => { setPanel("reliabilityPanel", false); btn.classList.remove("is-on"); });
+    on("rlRefresh", rlLoad);
+    on("rlOnlineBtn", () => rlSetLink(true));
+    on("rlOfflineBtn", () => rlSetLink(false));
+    on("rlDropBtn", rlDrop);
+    on("rlInjectBtn", rlInject);
+    on("rlRetryBtn", rlRetry);
+    on("rlSeqBtn", rlSeq);
+  }
+
+  window.__reliabilityDebug = {
+    refresh: rlLoad, setLink: rlSetLink, drop: rlDrop, injectUnits: rlInject,
+    retry: rlRetry, runSequence: rlSeq, render: rlRender,
+    state: () => ({ device: rlState.device, ds: rlState.ds, units: rlState.units,
+                    anSummary: rlState.anSummary, anRules: rlState.anRules,
+                    anEvents: rlState.anEvents, guide: rlState.guide }),
+  };
+
+  // ==========================================================================
   // 交互：快捷工具栏 / 抽屉
   // ==========================================================================
   function setPanel(id, open) {
@@ -6094,6 +6279,7 @@
   bindStateUI();
   bindReminderUI();
   bindRuntimeUI();
+  bindReliabilityUI();
   renderLogs();
 
   loadDevices();

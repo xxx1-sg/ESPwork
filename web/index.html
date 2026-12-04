@@ -123,6 +123,10 @@
             title="第 13 周：哪些功能在设备端 / 近端边缘主机 / 服务器运行、断开外网后还能完成什么；运行位置清单 + 本地/联网能力表 + 目标端推理接入">
       <i>⛁</i><span>运行位置</span>
     </button>
+    <button id="btnReliability" class="tool" type="button"
+            title="第 14/15 周：断网时本地已保存·远端待接收的显式状态、队列满/丢失不隐藏、恢复补传不冒充实时；重复/迟到/过期任务不复活，异常可归因到具体环节">
+      <i>⇄</i><span>离线与异常</span>
+    </button>
   </div>
   <div id="toolHint" class="tool-hint">就绪</div>
 </section>
@@ -641,6 +645,53 @@
             title="联网语言增强：未配置或断外网时明确提示不可用，并给出本地基础反馈">联网增强回答</button>
   </div>
   <div id="rtReplyOut" class="state-reply">—</div>
+</section>
+
+<!-- ══════════════════ 第 14/15 周：离线告知·恢复补传 / 重复迟到过期治理 ══════════════════ -->
+<section id="reliabilityPanel" class="card drawer hidden">
+  <div class="drawer-head">
+    <h2>离线与异常治理<span class="h2-note">第14周：断网时明确告知、恢复后正确补传；第15周：重复/迟到/过期任务不复活</span></h2>
+    <div class="drawer-acts">
+      <span id="rlDeviceChip" class="chip">—</span>
+      <span id="rlLinkChip" class="chip">—</span>
+      <button id="rlRefresh" class="mini" type="button"
+              title="GET /delivery/state + /units + /anomaly/summary + /rules + /events">刷新</button>
+      <button id="rlClose" class="mini" type="button">收起</button>
+    </div>
+  </div>
+
+  <div class="state-bar">
+    <span id="rlSummary" class="state-summary">—</span>
+  </div>
+  <div class="state-inject">
+    <span class="state-inject-label">状态注入（非真实双链路，明确标注）：</span>
+    <button id="rlOnlineBtn" class="mini" type="button">模拟在线</button>
+    <button id="rlOfflineBtn" class="mini mini-stop" type="button">模拟断网</button>
+    <button id="rlDropBtn" class="mini" type="button" title="注入队列满 + 丢弃，验证不静默隐藏">注入队列满/丢弃</button>
+    <button id="rlInjectBtn" class="mini" type="button" title="注入：本地已保存/待发送/已接收/失败 四状态样例">注入四状态样例</button>
+    <button id="rlRetryBtn" class="mini mini-primary" type="button" title="POST /delivery/retry：只重试 failed/pending_send">受控重试</button>
+  </div>
+
+  <div class="state-sources-head">
+    <h3>§1 投递状态（本地已保存 · 远端待接收）<span class="h2-note">本地缓存不显示为远端已收；队列满/丢失不隐藏；补传旧数据不冒充实时</span></h3>
+  </div>
+  <div id="rlQueue" class="state-reply">—</div>
+  <div id="rlFresh" class="state-reply">—</div>
+  <div id="rlAnomalies" class="state-list">—</div>
+  <div id="rlUnits" class="state-list">—</div>
+
+  <div class="state-sources-head">
+    <h3>§2 异常分类 · 去重 · 归因<span class="h2-note">同一事件重复不重复计；每个异常归因到具体环节</span></h3>
+  </div>
+  <div id="rlAnSummary" class="state-reply">—</div>
+  <div id="rlRules" class="state-list">—</div>
+  <div id="rlAnEvents" class="state-list">—</div>
+  <div class="state-ask">
+    <button id="rlSeqBtn" class="mini mini-primary" type="button"
+            title="POST /anomaly/sequence：记录一次确定性异常序列联调结果">记录一次异常序列联调</button>
+    <span class="state-inject-label" id="rlGuide">当堂验证：—</span>
+  </div>
+  <div id="rlSeqOut" class="state-reply">—</div>
 </section>
 
 <!-- ══════════════════ 第 4 周：受限工具语言助手 ══════════════════ -->

@@ -129,6 +129,18 @@ try:
 except ImportError:
     sys.path.insert(0, BASE_DIR)
     import runtime_service
+# ---- 第 14 周：断网时明确告知、恢复后正确补传（投递状态记账 + 双重状态）----
+try:
+    import delivery_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import delivery_service
+# ---- 第 15 周：处理重复、迟到与过期任务（异常分类/去重/归因 + 序列联调记录）----
+try:
+    import anomaly_service
+except ImportError:
+    sys.path.insert(0, BASE_DIR)
+    import anomaly_service
 
 DB_PATH = os.environ.get("SENSOR_DB", os.path.join(BASE_DIR, "data", "sensor.db"))
 
@@ -630,6 +642,18 @@ def db_init():
     finally:
         conn.close()
     os.makedirs(RUNTIME_INFER_DIR, exist_ok=True)
+    # 第 14 周：投递状态表（delivery_links / delivery_units / delivery_events）
+    conn = db_connect()
+    try:
+        delivery_service.db_init(conn)
+    finally:
+        conn.close()
+    # 第 15 周：异常事件与序列联调表（anomaly_events / anomaly_runs）
+    conn = db_connect()
+    try:
+        anomaly_service.db_init(conn)
+    finally:
+        conn.close()
     # 第 5 周：语音记录表 + 录音目录（独立建表脚本，不掺进上面的大 SCHEMA）
     conn = db_connect()
     try:
@@ -2348,10 +2372,27 @@ def device_ack(payload, remote_addr):
                            WHERE request_id=?""", (request_id,))
                 conn.execute("DELETE FROM pending_commands WHERE request_id=?", (request_id,))
 
+            # ---- 第 15 周：终态后的迟到回执——只记事实，不改状态（不复活）----
+            late = ack_type in ("received", "started") and req["status"] in FINAL_STATUSES
+            if late:
+                try:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO anomaly_events (event_id,device_id,kind,event_key,"
+                        "request_id,received_at_utc,attribution,link_label,detail_json,resolved,at_utc)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,0,?)",
+                        ("anm_" + uuid.uuid4().hex[:12], device_id, "late_ack",
+                         "late_ack:%s:%s" % (request_id, ack_type), request_id, now,
+                         "transport", "链路层（迟到回执）",
+                         json.dumps({"ack_type": ack_type, "final_status": req["status"]},
+                                    ensure_ascii=False), now))
+                except Exception:
+                    pass
+
             device_touch(conn, device_id, boot_count=boot_count, uptime_ms=up_ms)
             conn.commit()
             return HTTPStatus.OK, _ok({
-                "request_id": request_id, "status": new_status, "deduplicated": False})
+                "request_id": request_id, "status": new_status, "deduplicated": False,
+                "late": bool(late)})
         finally:
             conn.close()
 
@@ -2429,6 +2470,39 @@ def submit_observation(payload, raw_body, remote_addr, content_type):
                 conn.commit()
                 return HTTPStatus.NOT_FOUND, _error(
                     "REQUEST_NOT_FOUND", "request_id 不存在", rejected_id=rid)
+
+            # ---- 第 15 周：命令有效期——过了 deadline 仍未完成 → 置 timeout，迟到观测只作历史 ----
+            #   防"过期控制任务还继续执行"：即使观测 L1/L2/L3 自洽，过期后也不能让任务复活。
+            if (req["status"] not in FINAL_STATUSES and req["deadline_utc"]
+                    and utc_now_iso() > req["deadline_utc"]):
+                conn.execute(
+                    "UPDATE collect_requests SET status='timeout',"
+                    " failure_reason=COALESCE(failure_reason,'TASK_EXPIRED') WHERE request_id=?",
+                    (request_id,))
+                conn.execute("DELETE FROM pending_commands WHERE request_id=?", (request_id,))
+                rid = reject_observation(
+                    conn, request_id, device_id, "TASK_EXPIRED",
+                    "命令已过有效期（deadline %s），迟到观测仅作历史记录，不复活任务"
+                    % req["deadline_utc"], payload, remote_addr)
+                try:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO anomaly_events (event_id,device_id,kind,event_key,"
+                        "request_id,received_at_utc,attribution,link_label,detail_json,resolved,at_utc)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,0,?)",
+                        ("anm_" + uuid.uuid4().hex[:12], device_id, "expired",
+                         "expired:" + request_id, request_id, utc_now_iso(), "server_state",
+                         "服务端状态机（任务有效期）",
+                         json.dumps({"deadline": req["deadline_utc"],
+                                     "stage": "submit_observation"}, ensure_ascii=False),
+                         utc_now_iso()))
+                except Exception:
+                    pass
+                conn.commit()
+                return HTTPStatus.CONFLICT, _error(
+                    "TASK_EXPIRED",
+                    "命令已过有效期，迟到观测不再作为本次完成（仅保留历史）",
+                    rejected_id=rid, deadline_utc=req["deadline_utc"],
+                    checks={"l1_identity": True, "l2_monotonic": None, "l3_time": False})
 
             # ---- 终态后到达的观测一律拒收，且**状态绝不改写** ----
             if req["status"] in FINAL_STATUSES:
@@ -3841,6 +3915,10 @@ runtime_service.bind(
     llm_enabled=lambda: nl_assistant._llm_cfg().get("enabled", False),
     llm_model=lambda: nl_assistant._llm_cfg().get("model"),
 )
+# 第 14 周：投递状态记账（只注入 db_path / utc_now）
+delivery_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
+# 第 15 周：异常分类与序列联调记录（只注入 db_path / utc_now）
+anomaly_service.bind(db_path=DB_PATH, utc_now=utc_now_iso)
 
 
 # ===========================================================================
@@ -4070,6 +4148,18 @@ class Handler(BaseHTTPRequestHandler):
             handler = lambda: runtime_service.local_reply(payload)
         elif path == "/api/v1/runtime/enhanced_reply":
             handler = lambda: runtime_service.enhanced_reply(payload)
+        # ---- 第 14 周：断网告知与恢复补传（投递状态记账）----
+        elif path == "/api/v1/delivery/link":
+            handler = lambda: delivery_service.report_link(payload)
+        elif path == "/api/v1/delivery/units":
+            handler = lambda: delivery_service.report_units(payload)
+        elif path == "/api/v1/delivery/retry":
+            handler = lambda: delivery_service.retry(payload)
+        # ---- 第 15 周：异常分类/去重/归因 与 序列联调记录 ----
+        elif path == "/api/v1/anomaly/event":
+            handler = lambda: anomaly_service.record_event(payload)
+        elif path == "/api/v1/anomaly/sequence":
+            handler = lambda: anomaly_service.record_run(payload)
         # ---- 第 4 周：受限工具语言助手（自然语言查询 / 请求采集）----
         elif path == "/api/v1/nl/query":
             handler = lambda: nl_assistant.handle_query(payload)
@@ -4685,6 +4775,28 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(*runtime_service.get_integration(iid))
         elif path == "/api/v1/runtime/summary":
             self._send_json(*runtime_service.summary(q("device_id")))
+        # ---- 第 14 周：投递状态（在线/待发送/已接收/失败 + 双重状态 + 队列异常）----
+        elif path == "/api/v1/delivery/state":
+            self._send_json(*delivery_service.state(q("device_id")))
+        elif path == "/api/v1/delivery/units":
+            self._send_json(*delivery_service.list_units(
+                q("device_id"), q("status"), q("limit", "50")))
+        elif path == "/api/v1/delivery/events":
+            self._send_json(*delivery_service.list_events(q("device_id"), q("limit", "50")))
+        elif path == "/api/v1/delivery/summary":
+            self._send_json(*delivery_service.summary(q("device_id")))
+        # ---- 第 15 周：异常规则 / 事件 / 汇总 / 序列联调记录 ----
+        elif path == "/api/v1/anomaly/rules":
+            self._send_json(*anomaly_service.rules_info())
+        elif path == "/api/v1/anomaly/events":
+            self._send_json(*anomaly_service.list_events(
+                q("device_id"), q("kind"), q("limit", "50")))
+        elif path == "/api/v1/anomaly/summary":
+            self._send_json(*anomaly_service.summary(q("device_id")))
+        elif path == "/api/v1/anomaly/runs":
+            self._send_json(*anomaly_service.list_runs(q("limit", "20")))
+        elif path == "/api/v1/anomaly/guide":
+            self._send_json(*anomaly_service.guide())
         # ---- 第 4 周：语言助手的工具清单与解析器状态（不含任何密钥）----
         elif path == "/api/v1/nl/tools":
             self._send_json(*nl_assistant.tools_info())        # ---- 第 5 周：语音链路 ----
@@ -4922,6 +5034,18 @@ def main():
     print("  运行包   : 另起一进程 backend/edge_infer_service.py（默认 127.0.0.1:%s）"
           % RUNTIME_EDGE_URL.rsplit(":", 1)[-1])
     print("  红线     : 运行位置不混（route/runtime_location 必标）；仅边缘主机推理=近端边缘验证，目标设备验收待补")
+    print("  ---- 第 14 周：断网时明确告知，恢复后正确补传 ----")
+    print("  链路状态 : POST /api/v1/delivery/link    {device_id,online,queue_depth,queue_capacity,dropped}")
+    print("  投递单元 : POST /api/v1/delivery/units   {device_id,units:[{unit_key,status,observed_at,backfilled}]}")
+    print("  受控重试 : POST /api/v1/delivery/retry   {device_id,limit}  只重试 failed/pending_send")
+    print("  状态查询 : GET  /api/v1/delivery/state?device_id=  双重状态/队列/异常/新鲜度")
+    print("  红线     : 本地缓存不显示为远端已收；队列满/丢失不静默隐藏；补传旧数据不冒充实时")
+    print("  ---- 第 15 周：处理重复、迟到与过期任务 ----")
+    print("  异常规则 : GET  /api/v1/anomaly/rules    分类与归因规则（去重键）")
+    print("  异常事件 : POST /api/v1/anomaly/event    {kind,event_key,request_id,...} 去重+归因落库")
+    print("  序列联调 : POST /api/v1/anomaly/sequence {title,cases,residual}  异常序列测试记录")
+    print("  汇总查询 : GET  /api/v1/anomaly/events|summary|runs|guide")
+    print("  红线     : 同事件重复不重复提醒；取消/过期任务不复活；任何异常可归因到具体环节")
     print("=" * 70)
     try:
         srv.serve_forever()
